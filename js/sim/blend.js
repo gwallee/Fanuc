@@ -1,4 +1,4 @@
-/* GENERATED from SimBot 14599f4+uncommitted by tools/sync-simbot.js — edit in SimBot.
+/* GENERATED from SimBot 18fa97c by tools/sync-simbot.js — edit in SimBot.
  * Source: SimBot src/blend.js.
  * Never edit this file: change SimBot's src/, run its tests, then re-run the tool. */
 (function (global) {
