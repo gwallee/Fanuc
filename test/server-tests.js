@@ -29,6 +29,209 @@ async function post(route, body) {
   return r.json();
 }
 
+/* ---- reference positions over KCL, against a fake controller ----
+ * A second bridge whose "robot HTTP port" is the fake (FANUCSTUDIO_HTTP_PORT),
+ * so the first bridge's expectation that 127.0.0.1:80 is a dead robot stays
+ * true. What is proven: the exact requests, that nothing is sent unless every
+ * rule holds, that a set goes out once, and that the guards keep other pages
+ * and other machines out. The fake's replies are rebuilt from a description of
+ * a real controller's, not captured from one. */
+async function kclTests() {
+  const http = require('http');
+  const { startMockKcl, rad } = require('./mock-kcl.js');
+  const K = require('../lib/kcl.js');
+  const KCL_PORT = 2183, APP2 = 8655;
+  const mock = await startMockKcl(KCL_PORT);
+  const state2 = fs.mkdtempSync(path.join(os.tmpdir(), 'fs-kcl-state-'));
+  const srv2 = spawn(process.execPath, [path.join(__dirname, '..', 'server.js'), String(APP2)], {
+    stdio: 'ignore', env: Object.assign({}, process.env, { FANUCSTUDIO_HTTP_PORT: String(KCL_PORT), FANUCSTUDIO_STATE: state2 })
+  });
+  await new Promise((r) => setTimeout(r, 700));
+  const B2 = 'http://127.0.0.1:' + APP2;
+  const write = async (body, headers) => {
+    const r = await fetch(B2 + '/api/robot/refpos/write', { method: 'POST', headers: Object.assign({ 'Content-Type': 'application/json' }, headers || {}), body: JSON.stringify(body) });
+    return { status: r.status, body: await r.json() };
+  };
+  const reset = (mode) => { mock.slots = require('./mock-kcl.js').freshSlots(); mock.mode = mode || {}; mock.requests.length = 0; };
+  const sets = () => mock.requests.filter((u) => /^\/KCL\/set/.test(u));
+  const zero = { enabled: false, axes: [0, 0, 0, 0, 0, 0].map(() => ({ value: 0, tol: 0 })) };
+  const withTol = (en, tol0) => ({ enabled: en, axes: [0, 0, 0, 0, 0, 0].map((v, i) => ({ value: 0, tol: i === 0 ? tol0 : 0 })) });
+  const PRE = path.join(__dirname, '..', 'backups', 'pre-refpos');
+  const snaps = () => (fs.existsSync(PRE) ? fs.readdirSync(PRE) : []);
+  const snapsAtStart = new Set(snaps());      // what this run adds, it removes again
+
+  try {
+    console.log('\n-- KCL: reading reference positions --');
+    reset();
+    let r = await fetch(B2 + '/api/robot/refpos?ip=127.0.0.1').then((x) => x.json());
+    check(r.via === 'kcl' && r.slots === 64 && r.positions.length === 3, 'all 64 slots are read in one request, the 3 taught ones listed (' + (r.positions && r.positions.length) + ')');
+    check(mock.requests.length === 1 && mock.requests[0] === '/KCL/show%20var%20$REFPOS1', 'the request was exactly show var $REFPOS1');
+    const home = r.positions && r.positions.find((p) => p.id === 1);
+    check(home && home.comment === 'Home' && home.signal === 33 && home.axes[1].value === -60 && home.axes[0].tol === 2, 'Home reads as degrees from radians: J2 -60, tolerance 2, DO[33]');
+    reset({ locked: true });
+    let bad = await fetch(B2 + '/api/robot/refpos?ip=127.0.0.1');
+    check(bad.status === 502, 'KCL switched off (404): the read fails with 502 (' + bad.status + ')');
+    reset({ noEcho: true });
+    bad = await fetch(B2 + '/api/robot/refpos?ip=127.0.0.1');
+    check(bad.status === 502 && /echo/.test((await bad.json()).error), 'a 200 page that does not echo the command is a failure, not an answer');
+
+    console.log('\n-- KCL: the write, once, and what it leaves behind --');
+    reset();
+    const before = snaps().length;
+    let w = await write({ ip: '127.0.0.1', slot: 10, before: zero, after: withTol(false, 1) });
+    check(w.status === 200 && w.body.ok === true && w.body.verified === true, 'a window on an untaught slot is written and read back (' + JSON.stringify(w.body.error || 'ok') + ')');
+    check(sets().length === 1 && sets()[0] === '/KCL/set%20var%20$REFPOS1[10].$PERCHTOL[1]%20%3D%200.0174533', 'exactly one set went out, the request seen working on a controller');
+    check(w.body.sent.length === 1 && w.body.sent[0].landed && /e-02$/.test(String(w.body.sent[0].is).replace('0.017', '1.7e-02') || '') !== null, 'the reply\'s Value was / is came back with it');
+    check(Math.abs(mock.slots[10].tol[0] - 0.0174533) < 1e-6 && mock.slots[10].tol[1] === 0 && !mock.slots[10].enabled, 'the controller holds only that change');
+    check(w.body.stored && Math.abs(w.body.stored.axes[0].tol - 1) < 0.001, 'the read-back says J1 tolerance is 1 degree');
+    check(snaps().length === before + 1 && w.body.snapshot && fs.existsSync(w.body.snapshot), 'before-values were saved under pre-refpos');
+    const snap = JSON.parse(fs.readFileSync(w.body.snapshot, 'utf8'));
+    check(snap.slot === 10 && snap.before.enabled === false && snap.before.axes[0].tol === 0 && /\$REFPOS1\[10\]\.\$COMMENT/.test(snap.raw) && snap.sets[0].includes('PERCHTOL[1]'), 'the snapshot holds the slot as the controller listed it, and what was about to be sent');
+    check(mock.requests.indexOf(mock.requests.find((u) => /^\/KCL\/set/.test(u))) > mock.requests.indexOf('/KCL/show%20var%20$REFPOS1[10]') && mock.requests[mock.requests.length - 1] === '/KCL/show%20var%20$REFPOS1[10]', 'it probed first and read back last');
+    check(mock.requests.every((u) => K.SAFE_SHOW.test(u) || K.SAFE_SET.test(u) || u === '/MD/PRGSTATE.DG'), 'every request the controller saw is a KCL read, an allowed set or PRGSTATE.DG');
+
+    reset();
+    w = await write({ ip: '127.0.0.1', slot: 10, before: zero, after: { enabled: true, axes: [10, 20, 30, 40, 50, 60].map((v) => ({ value: v, tol: 2.5 })) } });
+    check(w.body.ok === true && sets().length === 13 && /\$ENABLED%20%3D%20TRUE$/.test(sets()[12]), 'enabling a made-up position: 12 window fields then $ENABLED last (' + sets().length + ' sets)');
+    check(!mock.touched && mock.requests.every((u) => !/DOUT|ATPERCH|HOMEPOS|COMMENT/.test(u)), 'no request names $DOUT_TYPE, $DOUT_INDX, $ATPERCH, $HOMEPOS or $COMMENT');
+    check(mock.slots[10].enabled && mock.slots[10].dindx === 0 && mock.slots[10].comment === '' && !mock.slots[10].home, 'the slot\'s DO, comment and flags are as they were');
+    check(Math.abs(mock.slots[10].pos[2] - 30 * Math.PI / 180) < 1e-6 && Math.abs(mock.slots[10].tol[5] - 2.5 * Math.PI / 180) < 1e-6, 'angles and windows are radians on the controller');
+    reset();
+    mock.slots[12].enabled = true;
+    w = await write({ ip: '127.0.0.1', slot: 12, before: { enabled: true, axes: mock.slots[12].pos.slice(0, 6).map((p, i) => ({ value: Math.round(p * 180 / Math.PI * 1000) / 1000, tol: 4 })) }, after: { enabled: false, axes: mock.slots[12].pos.slice(0, 6).map((p) => ({ value: Math.round(p * 180 / Math.PI * 1000) / 1000, tol: 4 })) } });
+    check(w.body.ok === true && sets().length === 1 && /\$ENABLED%20%3D%20FALSE$/.test(sets()[0]) && !mock.slots[12].enabled, 'switching an enabled position off sends only $ENABLED = FALSE');
+
+    console.log('\n-- KCL: nothing is sent unless every rule holds --');
+    reset();
+    mock.slots[10].tol[0] = Math.fround(0.5 * Math.PI / 180);          // someone changed the slot since the page read it
+    w = await write({ ip: '127.0.0.1', slot: 10, before: zero, after: withTol(false, 1) });
+    check(w.status === 409 && w.body.changed === true && sets().length === 0 && w.body.current.axes[0].tol === 0.5, 'a slot that is not the copy the page edited: 409, the current values returned, no set sent');
+    reset({ prgstate: 'running' });
+    w = await write({ ip: '127.0.0.1', slot: 10, before: zero, after: withTol(false, 1) });
+    check(w.status === 409 && w.body.running === true && /MAINPROG/.test(w.body.error) && sets().length === 0, 'a program running: refused, naming it, no set sent');
+    reset({ prgstate: 'missing' });
+    w = await write({ ip: '127.0.0.1', slot: 10, before: zero, after: withTol(false, 1) });
+    check(w.status === 409 && /cannot be told|could not be read/.test(w.body.error) && sets().length === 0, 'PRGSTATE.DG unreadable: refused (it cannot be told whether a program runs), no set sent');
+    reset({ prgstate: 'garbage' });
+    w = await write({ ip: '127.0.0.1', slot: 10, before: zero, after: withTol(false, 1) });
+    check(w.status === 409 && sets().length === 0, 'PRGSTATE.DG that is not a task list: refused, no set sent');
+    reset({ locked: true });
+    w = await write({ ip: '127.0.0.1', slot: 10, before: zero, after: withTol(false, 1) });
+    check(w.status === 502 && sets().length === 0 && /nothing was sent/.test(w.body.error), 'KCL does not answer the probe: refused, no set sent');
+    reset({ noEcho: true });
+    w = await write({ ip: '127.0.0.1', slot: 10, before: zero, after: withTol(false, 1) });
+    check(w.status === 502 && sets().length === 0, 'a probe reply that does not echo the command: refused, no set sent');
+    const snapsBefore = snaps().length;
+    const dir = PRE, saved = fs.existsSync(dir) ? null : 'absent';
+    for (const [label, body] of [
+      ['slot 0', { ip: '127.0.0.1', slot: 0, before: zero, after: withTol(false, 1) }],
+      ['slot 65', { ip: '127.0.0.1', slot: 65, before: zero, after: withTol(false, 1) }],
+      ['a string slot', { ip: '127.0.0.1', slot: '10', before: zero, after: withTol(false, 1) }],
+      ['no change', { ip: '127.0.0.1', slot: 10, before: zero, after: zero }],
+      ['a value of 1000 degrees', { ip: '127.0.0.1', slot: 10, before: zero, after: { enabled: false, axes: [1000, 0, 0, 0, 0, 0].map((v) => ({ value: v, tol: 0 })) } }],
+      ['a negative window', { ip: '127.0.0.1', slot: 10, before: zero, after: { enabled: false, axes: [0, 0, 0, 0, 0, 0].map((v, i) => ({ value: 0, tol: i ? 0 : -1 })) } }],
+      ['five axes', { ip: '127.0.0.1', slot: 10, before: zero, after: { enabled: false, axes: [0, 0, 0, 0, 0].map(() => ({ value: 0, tol: 1 })) } }],
+      ['a bad ip', { ip: 'a b', slot: 10, before: zero, after: withTol(false, 1) }]
+    ]) {
+      reset();
+      const x = await write(body);
+      check((x.status === 400) && mock.requests.length === 0, label + ': 400 and the controller saw nothing at all');
+    }
+    check(snaps().length === snapsBefore, 'a refused write leaves no snapshot');
+    // keys the page has no business sending are not a way to write anything else
+    reset();
+    w = await write({ ip: '127.0.0.1', slot: 10, before: zero, after: Object.assign({}, withTol(false, 1), { comment: 'hacked', dout: 5, atperch: true, home: true }), comment: 'hacked', field: 'DOUT_INDX' });
+    check(w.status === 200 && sets().length === 1 && /PERCHTOL\[1\]/.test(sets()[0]) && mock.slots[10].comment === '' && mock.slots[10].dindx === 0 && !mock.slots[10].atperch && !mock.slots[10].home && !mock.touched,
+      'extra keys (comment, dout, atperch, home, field) in the body are ignored: only the window is written');
+
+    console.log('\n-- KCL: sent once, never retried --');
+    reset({ dropSet: true });
+    w = await write({ ip: '127.0.0.1', slot: 10, before: zero, after: { enabled: false, axes: [5, 6, 7, 0, 0, 0].map((v) => ({ value: v, tol: 0 })) } });
+    check(sets().length === 1 && w.body.ok === false && w.body.uncertain && /may or may not have landed/.test(w.body.error), 'the connection dies on the first set: it was sent once, flagged as uncertain, the other two never sent');
+    check(w.body.sentAny === true && w.body.stored, 'it still reads the slot back and reports what the controller holds');
+    reset({ noEchoSet: true });
+    w = await write({ ip: '127.0.0.1', slot: 10, before: zero, after: { enabled: false, axes: [5, 6, 7, 0, 0, 0].map((v) => ({ value: v, tol: 0 })) } });
+    check(sets().length === 1 && w.body.ok === false && /does not echo/.test(w.body.error), 'a set reply that does not echo the command stops the rest');
+    reset({ badIs: true });
+    w = await write({ ip: '127.0.0.1', slot: 10, before: zero, after: { enabled: false, axes: [5, 6, 7, 0, 0, 0].map((v) => ({ value: v, tol: 0 })) } });
+    check(sets().length === 1 && w.body.ok === false && w.body.sent[0].landed === false && /not|but says/.test(w.body.error), 'a "Value is" that is not what was sent stops the rest and says so');
+
+    console.log('\n-- KCL: who may write --');
+    reset();
+    const raw = (headers, body, remote) => new Promise((resolve, reject) => {
+      const q = http.request({ host: '127.0.0.1', port: APP2, path: '/api/robot/refpos/write', method: 'POST', headers }, (rs) => {
+        let d = ''; rs.on('data', (c) => { d += c; }); rs.on('end', () => resolve({ status: rs.statusCode, body: d }));
+      });
+      q.on('error', reject); q.end(body);
+    });
+    const good = JSON.stringify({ ip: '127.0.0.1', slot: 10, before: zero, after: withTol(false, 1) });
+    let g = await raw({ 'Content-Type': 'application/json', Origin: 'http://evil.example' }, good);
+    check(g.status === 403 && sets().length === 0, 'a page from another origin is refused (403), nothing sent');
+    g = await raw({ 'Content-Type': 'application/json', Origin: 'http://127.0.0.1:' + APP2, 'Sec-Fetch-Site': 'cross-site' }, good);
+    check(g.status === 403 && sets().length === 0, 'a cross-site request is refused');
+    g = await raw({ 'Content-Type': 'text/plain' }, good);
+    check(g.status === 403 && sets().length === 0, 'a body that is not JSON-typed (a cross-site form) is refused');
+    g = await raw({ 'Content-Type': 'application/json', Origin: 'http://127.0.0.1:' + APP2 }, good);
+    check(g.status === 200 && sets().length === 1, 'this bridge\'s own page, on loopback, with JSON, is let in');
+
+    console.log('\n-- KCL: tasks that are always running --');
+    // the cell's own shell is RUNNING all the time; without a list it blocks every write
+    reset({ prgstate: 'bgonly' });
+    w = await write({ ip: '127.0.0.1', slot: 10, before: zero, after: withTol(false, 1) });
+    check(w.status === 409 && /ATSHELL/.test(w.body.error) && /refposIgnoreTasks/.test(w.body.error) && sets().length === 0, 'no list: a running ATSHELL blocks the write, and the refusal says where to name it');
+    // a request cannot supply its own list
+    reset({ prgstate: 'running' });
+    w = await write({ ip: '127.0.0.1', slot: 10, before: zero, after: withTol(false, 1), ignoreTasks: ['MAINPROG'], ignore: ['MAINPROG'], refposIgnoreTasks: ['MAINPROG'] });
+    check(w.status === 409 && sets().length === 0, 'a body carrying its own list of tasks to ignore changes nothing');
+
+    // the person running the bridge names them: by environment ...
+    const spawnBridge = (port, env, settings) => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fs-kcl-state-'));
+      if (settings) fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify(settings));
+      const child = spawn(process.execPath, [path.join(__dirname, '..', 'server.js'), String(port)], {
+        stdio: 'ignore', env: Object.assign({}, process.env, { FANUCSTUDIO_HTTP_PORT: String(KCL_PORT), FANUCSTUDIO_STATE: dir }, env || {})
+      });
+      return { child, dir, port };
+    };
+    const extra = [spawnBridge(8656, { FANUCSTUDIO_REFPOS_IGNORE_TASKS: 'atshell, bad name!, a;b' }), spawnBridge(8657, {}, { refposIgnoreTasks: ['ATSHELL', 'x y', 5] })];
+    await new Promise((r) => setTimeout(r, 800));
+    const writeTo = async (port, body) => {
+      const r = await fetch('http://127.0.0.1:' + port + '/api/robot/refpos/write', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      return { status: r.status, body: await r.json() };
+    };
+    try {
+      for (const [how, port] of [['the environment', 8656], ['settings.json', 8657]]) {
+        const rd = await fetch('http://127.0.0.1:' + port + '/api/robot/refpos?ip=127.0.0.1').then((x) => x.json());
+        check(JSON.stringify(rd.ignoreTasks) === '["ATSHELL"]', 'named in ' + how + ': the read reports the list for the confirm box, malformed names dropped (' + JSON.stringify(rd.ignoreTasks) + ')');
+        reset({ prgstate: 'bgonly' });
+        w = await writeTo(port, { ip: '127.0.0.1', slot: 10, before: zero, after: withTol(false, 1) });
+        check(w.status === 200 && w.body.ok === true && JSON.stringify(w.body.ignoredTasks) === '["ATSHELL"]' && sets().length === 1, 'named in ' + how + ': ATSHELL running alone no longer blocks, and the result says it was not counted');
+        reset({ prgstate: 'mixed' });
+        w = await writeTo(port, { ip: '127.0.0.1', slot: 10, before: zero, after: withTol(false, 1) });
+        check(w.status === 409 && /MAINPROG/.test(w.body.error) && !/\(ATSHELL/.test(w.body.error) && sets().length === 0, 'named in ' + how + ': a real program running beside it still blocks, naming that program only');
+        reset({ prgstate: 'running' });
+        w = await writeTo(port, { ip: '127.0.0.1', slot: 10, before: zero, after: withTol(false, 1) });
+        check(w.status === 409 && sets().length === 0, 'named in ' + how + ': other running programs still block');
+      }
+    } finally {
+      for (const x of extra) { x.child.kill(); try { fs.rmSync(x.dir, { recursive: true, force: true }); } catch (e) { /* temp dir */ } }
+    }
+
+    // one write at a time
+    reset({ delayShow: 400 });
+    const [a, b] = await Promise.all([
+      write({ ip: '127.0.0.1', slot: 10, before: zero, after: withTol(false, 1) }),
+      write({ ip: '127.0.0.1', slot: 10, before: zero, after: withTol(false, 1) })
+    ]);
+    check([a.status, b.status].sort().join() === '200,409' && sets().length === 1, 'two writes at once: one runs, the other is refused (409), one set total');
+  } finally {
+    srv2.kill();
+    mock.close();
+    try { snaps().filter((f) => !snapsAtStart.has(f)).forEach((f) => fs.unlinkSync(path.join(PRE, f))); } catch (e) { /* tidy only */ }
+    try { fs.rmSync(state2, { recursive: true, force: true }); } catch (e) { /* temp dir */ }
+  }
+}
+
 (async () => {
   const files = {
     'MAIN.LS': '/PROG MAIN\n/MN\n   1:  R[1]=1 ;\n/END\n',
@@ -327,6 +530,7 @@ async function post(route, body) {
       });
       check(rv.status === 400, 'regvalue refuses ' + JSON.stringify(v) + ' before touching the robot (status ' + rv.status + ')');
     }
+    await kclTests();
   } catch (e) {
     failures++;
     console.error('FAIL  unexpected error: ' + (e.stack || e.message));

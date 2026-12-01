@@ -1194,6 +1194,93 @@ if (fs.existsSync(path.join(__dirname, '..', 'js', 'alarms', 'SRVO.js'))) {
   console.log('  --  js/alarms/ not installed; run `node tools/fetch-alarms.js` for lookup coverage');
 }
 
+/* ---- reference positions over KCL (lib/kcl.js): what may ever be sent ---- */
+console.log('\n-- KCL: the requests this app can build --');
+{
+  const K = require('../lib/kcl.js');
+  const urlOf = (slot, field, idx, v) => K.setPlan(slot, field, idx, v).url;
+  check(urlOf(10, 'PERCHTOL', 1, 1) === '/KCL/set%20var%20$REFPOS1[10].$PERCHTOL[1]%20%3D%200.0174533',
+    'one degree on $REFPOS1[10].$PERCHTOL[1] is the request seen working on a controller');
+  check(urlOf(3, 'PERCHPOS', 2, -60) === '/KCL/set%20var%20$REFPOS1[3].$PERCHPOS[2]%20%3D%20-1.0471976', 'a negative pose goes out in radians with a minus sign');
+  check(urlOf(64, 'ENABLED', null, true) === '/KCL/set%20var%20$REFPOS1[64].$ENABLED%20%3D%20TRUE' && urlOf(1, 'ENABLED', null, false).endsWith('%20%3D%20FALSE'), '$ENABLED is TRUE or FALSE');
+  check(K.showUrl(null) === '/KCL/show%20var%20$REFPOS1' && K.showUrl(7) === '/KCL/show%20var%20$REFPOS1[7]', 'show var URLs');
+  check(['0', 65, 1.5, -1, NaN].every((s) => { try { K.showUrl(s); return false; } catch (e) { return true; } }), 'a slot outside 1-64 has no show URL');
+
+  const never = ['COMMENT', 'DOUT_TYPE', 'DOUT_INDX', 'ATPERCH', 'HOMEPOS', 'HOMEPOS ', 'perchtol', 'PERCHTOL[1]', 'PERCHTOL;', '', null, undefined, 'PERCHPOS%20%3D%200', '__proto__', 'constructor'];
+  check(never.every((f) => !!K.setPlan(10, f, 1, 1).error), 'only $PERCHPOS, $PERCHTOL and $ENABLED have a plan: $COMMENT, $DOUT_TYPE, $DOUT_INDX, $ATPERCH, $HOMEPOS and anything else are refused');
+  check([0, 65, '10', 10.5, -1, null, undefined, NaN, Infinity].every((s) => !!K.setPlan(s, 'ENABLED', null, true).error), 'the slot must be an integer from 1 to 64 (a string "10" is not one)');
+  check([0, 7, 1.5, '1', null, undefined, -1].every((i) => !!K.setPlan(10, 'PERCHTOL', i, 1).error), 'an axis is an integer from 1 to 6');
+  check([NaN, Infinity, '5', null, undefined, 721, -721, {}].every((v) => !!K.setPlan(10, 'PERCHPOS', 1, v).error) && !!K.setPlan(10, 'PERCHTOL', 1, -0.5).error, 'a value is a finite number of degrees within 720; a tolerance is not negative');
+  check(!!K.setPlan(10, 'ENABLED', null, 1).error && !!K.setPlan(10, 'ENABLED', null, 'TRUE').error && !!K.setPlan(10, 'ENABLED', 1, true).error, '$ENABLED takes a real boolean and no index');
+
+  // nothing the fuzz can build is outside the allowed shape
+  let built = 0, bad = null;
+  const fields = ['PERCHPOS', 'PERCHTOL', 'ENABLED', 'COMMENT', 'DOUT_INDX', 'x'];
+  const odd = [0, 1, 10, 64, 65, -1, 1.5, '1', null, undefined, NaN, 5, 6, 7, 90, -90, 719.9999, 720, 721, 0.00001, true, false, 'TRUE', 1e308];
+  for (const sl of odd) for (const f of fields) for (const ix of odd) for (const v of odd) {
+    const p = K.setPlan(sl, f, ix, v);
+    if (p.error) continue;
+    built++;
+    if (!K.SAFE_SET.test(p.url) || !/^\$REFPOS1\[\d+\]\.\$(PERCHPOS|PERCHTOL|ENABLED)/.test(p.name) || /[^A-Za-z0-9$\[\].%\-]/.test(p.url.replace('/KCL/', ''))) { bad = p.url; break; }
+  }
+  check(built > 50 && bad === null, 'of ' + (odd.length * odd.length * odd.length * fields.length) + ' odd combinations, ' + built + ' build a request and every one is inside the allowed shape' + (bad ? ' (NOT: ' + bad + ')' : ''));
+  check(!K.SAFE_SET.test('/KCL/set%20var%20$REFPOS1[10].$DOUT_INDX%20%3D%2033') && !K.SAFE_SET.test('/KCL/set%20var%20$REFPOS1[65].$ENABLED%20%3D%20TRUE') &&
+    !K.SAFE_SET.test('/KCL/set%20var%20$REFPOS1[10].$PERCHTOL[1]%20%3D%200.0174533;x') && !K.SAFE_SET.test('/KCL/set%20var%20$PARAM_GROUP[1].$SPEEDLIM%20%3D%201') &&
+    !K.SAFE_SET.test('/KCL/set%20var%20$REFPOS1[10].$PERCHTOL[7]%20%3D%200.0174533'), 'the last-line filter refuses other fields, slots, axes and trailing text');
+  check(K.SAFE_SHOW.test('/KCL/show%20var%20$REFPOS1') && K.SAFE_SHOW.test('/KCL/show%20var%20$REFPOS1[64]') && !K.SAFE_SHOW.test('/KCL/show%20var%20$SPEEDLIM') && !K.SAFE_SHOW.test('/KCL/show%20var%20$REFPOS1[65]'), 'and the read filter allows only $REFPOS1');
+
+  // a diff: one set per changed field, enabling last, disabling first
+  const mk = (en, vals, tols) => ({ enabled: en, axes: vals.map((v, i) => ({ value: v, tol: tols[i] })) });
+  const z = [0, 0, 0, 0, 0, 0];
+  const b0 = mk(false, z, z);
+  check(K.plan(5, b0, b0).error === 'nothing changed' && K.plan(5, b0, mk(false, [0.0004, 0, 0, 0, 0, 0], z)).error === 'nothing changed', 'no change, or one below the file\'s own resolution, is "nothing changed"');
+  const en = K.plan(5, b0, mk(true, [10, 0, 0, 0, 0, 0], [2, 0, 0, 0, 0, 3])).sets.map((s) => s.name + '=' + s.wire);
+  check(en.length === 4 && en[0].startsWith('$REFPOS1[5].$PERCHPOS[1]') && en[3] === '$REFPOS1[5].$ENABLED=TRUE', 'enabling a position writes its window first and $ENABLED last (' + en.join(' ') + ')');
+  const dis = K.plan(5, mk(true, z, [2, 2, 2, 2, 2, 2]), mk(false, z, [2, 2, 2, 2, 2, 9])).sets.map((s) => s.name + '=' + s.wire);
+  check(dis[0] === '$REFPOS1[5].$ENABLED=FALSE' && dis.length === 2, 'disabling one switches it off before anything else (' + dis.join(' ') + ')');
+  check(!!K.plan(5, { enabled: true, axes: [] }, b0).error && !!K.plan(5, b0, mk(true, [NaN, 0, 0, 0, 0, 0], z)).error && !!K.plan(5, b0, mk(true, [0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, -1])).error && !!K.plan(0, b0, mk(true, z, z)).error, 'a malformed copy, a NaN, a negative window or slot 0 is refused');
+
+  // replies: only an echo of OUR command is an answer
+  const pg = (cmd, body) => '<HTML><HEAD><TITLE>Homepage</TITLE><SCRIPT>var a="SHOW VAR $REFPOS1[1]";</SCRIPT></HEAD><BODY><PRE>\n   1 ' + cmd + '\n' + body + '\n</PRE></BODY></HTML>';
+  const slotText = "     Field: $REFPOS1[1].$COMMENT Access: RW: STRING[32] =\n'Home'\n     Field: $REFPOS1[1].$ENABLED Access: RW: BOOLEAN = TRUE\n     Field: $REFPOS1[1].$DOUT_TYPE Access: RW: INTEGER = 2\n     Field: $REFPOS1[1].$DOUT_INDX Access: RW: INTEGER = 33\n     Field: $REFPOS1[1].$PERCHPOS  ARRAY[9] OF REAL\n      [1]  0.000000e+00\n      [2]  -1.047198e+00\n      [3]  0.000000e+00\n      [4]  0.000000e+00\n      [5]  0.000000e+00\n      [6]  0.000000e+00\n      [7]  0.000000e+00\n      [8]  0.000000e+00\n      [9]  0.000000e+00\n     Field: $REFPOS1[1].$PERCHTOL  ARRAY[9] OF REAL\n      [1]  3.490658e-02\n      [2]  3.490658e-02\n      [3]  3.490658e-02\n      [4]  3.490658e-02\n      [5]  3.490658e-02\n      [6]  3.490658e-02\n      [7]  0.000000e+00\n      [8]  0.000000e+00\n      [9]  0.000000e+00\n";
+  check(K.parseShow(pg('SHOW VAR $REFPOS1[1]', slotText), 1).text.includes('$COMMENT'), 'a show reply that echoes the command is read');
+  check(!!K.parseShow('<HTML><SCRIPT>var a="SHOW VAR $REFPOS1[1]";</SCRIPT><BODY>' + slotText + '</BODY></HTML>', 1).error, 'the command only inside a script is not an echo');
+  check(!!K.parseShow(pg('SHOW VAR $REFPOS1[2]', slotText), 1).error && !!K.parseShow(pg('SHOW VAR $REFPOS1[1]', 'error: nothing here'), 1).error && !!K.parseShow('', 1).error, 'an echo of another slot, an echo with no listing and an empty page are all failures');
+  const sl = K.positionsOf(K.parseShow(pg('SHOW VAR $REFPOS1[1]', slotText), 1).text, true).positions[0];
+  check(sl && sl.comment === 'Home' && sl.enabled && sl.signal === 33 && sl.axes[1].value === -60 && sl.axes[0].tol === 2, 'the KCL listing (no "=" on rows, the string on the next line) reads as degrees');
+  const sp = K.setPlan(10, 'PERCHTOL', 1, 1);
+  const setPg = (c, was, is) => pg(c, 'Value was: ' + was + '\nValue is:  ' + is);
+  const ok = K.parseSet(setPg('SET VAR $REFPOS1[10].$PERCHTOL[1] = 0.0174533', '0.000000e+00', '1.745330e-02'), sp);
+  check(ok.landed && ok.was === 0 && Math.abs(ok.is - 0.0174533) < 1e-9, 'a set reply gives Value was / Value is');
+  check(!!K.parseSet(setPg('SET VAR $REFPOS1[11].$PERCHTOL[1] = 0.0174533', '0', '1.745330e-02'), sp).error && !!K.parseSet(pg('', 'Value was: 0\nValue is: 1.745330e-02'), sp).error, 'a reply that echoes another variable, or nothing, is not an answer');
+  check(K.parseSet(setPg('SET VAR $REFPOS1[10].$PERCHTOL[1] = 0.0174533', '0', '5.000000e-01'), sp).landed === false && !!K.parseSet(pg('SET VAR $REFPOS1[10].$PERCHTOL[1] = 0.0174533', 'no values here'), sp).error, 'a different "Value is" is reported as not landed; none at all is an error');
+  const bp = K.setPlan(10, 'ENABLED', null, true);
+  check(K.parseSet(setPg('SET VAR $REFPOS1[10].$ENABLED = TRUE', 'FALSE', 'TRUE'), bp).landed === true && K.parseSet(setPg('SET VAR $REFPOS1[10].$ENABLED = TRUE', 'FALSE', 'FALSE'), bp).landed === false, 'a BOOLEAN reply is read as TRUE / FALSE');
+  check(K.sameAs(mk(true, [0, -60, 0, 0, 0, 0], [2, 2, 2, 2, 2, 2]), { enabled: true, axes: [0, -60.001, 0, 0, 0, 0].map((v) => ({ value: v, tol: 2.0004 })) }) && !K.sameAs(mk(true, [0, -60, 0, 0, 0, 0], [2, 2, 2, 2, 2, 2]), { enabled: true, axes: [0, -59.9, 0, 0, 0, 0].map((v) => ({ value: v, tol: 2 })) }) && !K.sameAs(mk(true, z, z), { enabled: false, axes: z.map(() => ({ value: 0, tol: 0 })) }), 'a slot is "the same copy" within the file\'s rounding, not beyond it');
+  // two REAL replies from a V9.40 controller (read-only capture, 2026-12-01)
+  const fx = (n) => fs.readFileSync(path.join(__dirname, 'fixtures', n), 'utf8');
+  const r1 = K.parseShow(fx('kcl-show-refpos1-slot1.html'), 1), r10 = K.parseShow(fx('kcl-show-refpos1-slot10.html'), 10);
+  check(!r1.error && !r10.error, 'real show var replies carry the echo and a listing');
+  check(!!K.parseShow(fx('kcl-show-refpos1-slot1.html'), 10).error && !!K.parseShow(fx('kcl-show-refpos1-slot10.html'), 1).error, 'and a real reply is not taken for another slot\'s');
+  const home = K.positionsOf(r1.text, true).positions[0], blank = K.positionsOf(r10.text, true).positions[0];
+  check(home && home.id === 1 && home.comment === 'Home' && home.enabled && home.signal === 33 && home.uop === 7 && home.home && Math.abs(home.axes[4].value + 87.409) < 0.01 && Math.abs(home.axes[5].tol - 370) < 0.05,
+    'a real taught slot reads: Home, DO[33], at perch, J5 -87.409, J6 window 370');
+  check(blank && blank.id === 10 && !blank.enabled && blank.axes.every((a) => a.value === 0 && a.tol === 0) && K.positionsOf(r10.text, false).positions.length === 0,
+    'a real untaught slot reads with all and is left out without it');
+  check(K.sameAs({ enabled: true, axes: home.axes.map((a) => ({ value: a.value, tol: a.tol })) }, home) && K.plan(1, { enabled: true, axes: home.axes.map((a) => ({ value: a.value, tol: a.tol })) }, { enabled: true, axes: home.axes.map((a, i) => ({ value: a.value, tol: i === 0 ? 4 : a.tol })) }).sets.length === 1,
+    'the real slot is its own baseline, and widening J1 by a degree plans exactly one set');
+  const two = 'TASK STATES:\n\n1     ATSHELL RUNNING @ 3 in MAIN of ATSHELL\n\n2     MAINPROG RUNNING @ 12 in MAIN of MAINPROG\n\n3  X status = ABORTED\n\nPROGRAM STATES:\n';
+  const vaK = require('../js/vaparse.js');
+  const ts0 = K.taskStates(two, vaK), ts1 = K.taskStates(two, vaK, ['atshell']), ts2 = K.taskStates(two, vaK, ['ATSHELL', 'MAINPROG']);
+  check(ts0.running.length === 2 && ts0.ignored.length === 0, 'with no list every RUNNING task stops a write');
+  check(ts1.running.length === 1 && ts1.running[0].name === 'MAINPROG' && ts1.ignored.length === 1 && ts1.ignored[0].name === 'ATSHELL', 'a task named in the list (any case) does not count; the others still do');
+  check(ts2.running.length === 0 && ts2.ignored.length === 2, 'naming every running task lets the write through, and says which were skipped');
+  check(K.taskStates(two, vaK, ['ATSHEL']).running.length === 2 && K.taskStates(two, vaK, ['SHELL']).running.length === 2 && K.taskStates(two, vaK, ['*']).running.length === 2 && K.taskStates(two, vaK, [' ']).running.length === 2, 'a name is matched whole: a prefix, a part or a wildcard skips nothing');
+  check(K.taskStates('hello', vaK, ['ATSHELL']) === null, 'a file that is not a task list still says nothing, whatever is ignored');
+  const rt = K.runningTasks('TASK STATES:\n\n1     MAINPROG RUNNING @ 12 in MAIN of MAINPROG\n\n2  X status = ABORTED\n\nPROGRAM STATES:\n', require('../js/vaparse.js'));
+  check(rt.length === 1 && rt[0].name === 'MAINPROG' && K.runningTasks('TASK STATES:\n\n1  X status = ABORTED\n\nPROGRAM STATES:\n', require('../js/vaparse.js')).length === 0 && K.runningTasks('hello', require('../js/vaparse.js')) === null, 'a RUNNING task is a running program; a file that is not a task list says nothing');
+}
+
 require('./dac-tests.js').run(check);
 
 console.log('');

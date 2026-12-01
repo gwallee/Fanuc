@@ -28,6 +28,8 @@ const tunnel = require('./lib/tunnel.js');
 const { unwrapMd } = require('./js/parser.js');
 const D = require('./js/diff.js');
 const CS = require('./lib/comset.js');
+const KCL = require('./lib/kcl.js');
+const VA = require('./js/vaparse.js');
 
 const ROOT = __dirname;
 /* Started by the signed-release launcher (launcher/launcher.js, installed in
@@ -44,6 +46,11 @@ const DATA_DIR = !LAUNCHER ? null : process.env.FANUCSTUDIO_DATA
   ? path.resolve(process.env.FANUCSTUDIO_DATA) : path.join(os.homedir(), 'Documents', 'FanucStudio');
 const SNAPSHOT_DIR = path.join(DATA_DIR || path.join(ROOT, 'backups'), 'pre-upload');
 const DELETE_SNAPSHOT_DIR = path.join(DATA_DIR || path.join(ROOT, 'backups'), 'pre-delete');
+/* The before-values of every reference position written over KCL. */
+const REFPOS_DIR = path.join(DATA_DIR || path.join(ROOT, 'backups'), 'pre-refpos');
+/* The controller's web server is on port 80. The override exists so a test can
+ * stand a fake controller on another port; nothing a page sends can change it. */
+const HTTP_PORT = parseInt(process.env.FANUCSTUDIO_HTTP_PORT, 10) || 80;
 /* Set on the instance a launcher restart spawns: it waits for the old one to
  * free the port instead of exiting with "already running". */
 const RESTARTED = process.env.FANUCSTUDIO_RESTART === '1';
@@ -130,9 +137,9 @@ process.on('unhandledRejection', (e) => console.error('[bridge] unhandled reject
 function robotGet(host, filePath, timeoutMs) {
   const limit = timeoutMs || ROBOT_TIMEOUT_MS;
   return new Promise((resolve, reject) => {
-    const options = { host, port: 80, path: filePath, method: 'GET', timeout: limit };
+    const options = { host, port: HTTP_PORT, path: filePath, method: 'GET', timeout: limit };
     // With createConnection and no agent named, http uses no agent at all (agent: false would ignore it).
-    if (tunnel.via(host)) { options.createConnection = () => tunnel.connect(host, 80); }
+    if (tunnel.via(host)) { options.createConnection = () => tunnel.connect(host, HTTP_PORT); }
     const req = http.request(
       options,
       (r) => {
@@ -242,7 +249,8 @@ function whoami() {
  * where the controller may already have dropped the old program and the
  * auto-restore would never run. */
 let robotWrites = 0;
-const ROBOT_WRITE = /^\/api\/robot\/(upload|delete|comment|regvalue|backup)$|^\/api\/robots\/backup-all$/;
+let refposBusy = false;        // one reference position write at a time
+const ROBOT_WRITE = /^\/api\/robot\/(upload|delete|comment|regvalue|backup|refpos\/write)$|^\/api\/robots\/backup-all$/;
 function trackRobotWrite(req, res, pathname) {
   if (req.method !== 'POST' || !ROBOT_WRITE.test(pathname)) return;
   robotWrites++;
@@ -724,6 +732,89 @@ async function handleApi(req, res, u) {
       result.verifyError = e.message;   // the write went through; only the proof failed
     }
     return json(res, 200, result);
+  }
+
+  /* Reference positions over KCL (lib/kcl.js has the provenance and the rules).
+   * Reading is a plain GET. Writing changes what a DO says about where the arm
+   * is, so it is the narrowest door in the bridge: this PC only (loopback,
+   * same origin, JSON — a LAN phone or another site cannot reach it), only the
+   * three fields lib/kcl.js builds, one write at a time, and nothing is sent
+   * unless the controller answers a read, no program is running, the slot is
+   * still the copy the page edited and the before-values are on disk. Each
+   * request goes out once. The reply is what the controller said and a read-back. */
+  /* Tasks that are always RUNNING on some cells (a shell, background logic) and
+   * do not stop a write. Named by the person who runs this bridge — env
+   * FANUCSTUDIO_REFPOS_IGNORE_TASKS="ATSHELL,OTHER" or "refposIgnoreTasks": [...]
+   * in settings.json — and by nobody else: not in any request, and not settable
+   * through /api/settings, which any page on the LAN can reach. */
+  const ignoredTasks = () => {
+    const env = process.env.FANUCSTUDIO_REFPOS_IGNORE_TASKS;
+    const raw = env !== undefined ? env.split(',') : readSettings().refposIgnoreTasks;
+    return (Array.isArray(raw) ? raw : []).filter((x) => typeof x === 'string').map((x) => x.trim().toUpperCase()).filter((x) => /^[A-Z0-9_]{1,36}$/.test(x));
+  };
+
+  const kclGet = (host) => (p) => {
+    if (!KCL.SAFE_SHOW.test(p) && !KCL.SAFE_SET.test(p)) return Promise.reject(new Error('refused: not a KCL request this app sends'));
+    return robotGet(host, p);
+  };
+
+  if (u.pathname === '/api/robot/refpos') {
+    const t = target(q);
+    if (!t) return fail(res, 400, 'missing or invalid ?ip=');
+    try {
+      const r = await KCL.readAll(kclGet(t.host));
+      return json(res, 200, { ip: t.ip, via: 'kcl', positions: r.positions, slots: r.slots, ignoreTasks: ignoredTasks() });
+    } catch (e) {
+      return fail(res, 502, 'Reference positions could not be read over KCL: ' + e.message);
+    }
+  }
+
+  if (u.pathname === '/api/robot/refpos/write' && req.method === 'POST') {
+    if (!localCaller(req)) return fail(res, 403, 'Reference positions are written from the page on this PC only.');
+    if (refposBusy) return fail(res, 409, 'A reference position write is already running.');
+    const body = await readBody(req);
+    let payload;
+    try { payload = JSON.parse(body); } catch (e) { return fail(res, 400, 'invalid JSON body'); }
+    const { ip, slot, before, after, user, pass } = payload || {};
+    if (!ip || !ROBOT_HOST.test(String(ip).split(':')[0])) return fail(res, 400, 'missing or invalid ip');
+    if (!Number.isInteger(slot)) return fail(res, 400, 'slot must be a whole number');
+    const t = parseTarget(ip);
+    refposBusy = true;
+    try {
+      const result = await KCL.writeSlot({
+        get: kclGet(t.host),
+        idle: async () => {
+          let got;
+          try { got = await readRobotFile(t, user, pass, 'PRGSTATE.DG'); }
+          catch (e) { return { ok: false, reason: 'PRGSTATE.DG could not be read (' + e.message + '), so it cannot be told whether a program is running' }; }
+          const st = KCL.taskStates(got.content, VA, ignoredTasks());
+          if (st === null) return { ok: false, reason: 'PRGSTATE.DG did not read as a task list, so it cannot be told whether a program is running' };
+          if (st.running.length) {
+            return { ok: false, reason: 'a program is running (' + st.running.map((x) => x.name + (x.program ? ' in ' + x.program : '')).join(', ') +
+              '). A task that is always running on this cell can be named under "refposIgnoreTasks" in ' + SETTINGS_FILE };
+          }
+          return { ok: true, ignored: st.ignored.map((x) => x.name) };
+        },
+        save: async (record) => {
+          fs.mkdirSync(REFPOS_DIR, { recursive: true });
+          const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+          const base = path.join(REFPOS_DIR, t.ip.replace(/[:.]/g, '-') + '_slot' + String(record.slot).padStart(2, '0') + '_' + stamp);
+          for (let n = 0; n < 20; n++) {
+            const file = base + (n ? '_' + n : '') + '.json';
+            try {
+              fs.writeFileSync(file, JSON.stringify(Object.assign({ ip: t.ip, savedAt: new Date().toISOString() }, record), null, 2), { flag: 'wx' });
+              return file;
+            } catch (e) { if (e.code !== 'EEXIST') throw e; }
+          }
+          throw new Error('too many snapshots with this name');
+        }
+      }, slot, before, after);
+      const status = result.status || 200;
+      delete result.status;
+      return json(res, status, result);
+    } finally {
+      refposBusy = false;
+    }
   }
 
   /* Safe .LS upload over FTP.

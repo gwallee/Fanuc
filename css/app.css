@@ -1936,3 +1936,71 @@ textarea.editor.call-link { cursor: pointer; }
 .live-dead { margin: 6px 0; font-size: 12px; }
 .live-dead summary { cursor: pointer; }
 .live-errs tr.act td { color: var(--warn); }
+
+/* Simulation inputs line (Positions) */
+.sim-bar { margin: 4px 0 8px; font-size: 12.5px; }
+.sim-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.sim-problem { color: var(--warn); margin-top: 3px; }
+.pos-table td.reach { white-space: nowrap; font-size: 12px; }
+.data-table td.reach { white-space: nowrap; font-size: 12px; }
+.reach-row { line-height: 1.7; }
+.reach-pick { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; margin-top: 2px; }
+.reach-pick select { font-size: 12px; }
+
+/* Robot wireframe (js/robotview.js) */
+.robot-view { position: relative; height: 300px; max-width: 760px; border: 1px solid var(--line); border-radius: 6px; background: var(--code-bg); overflow: hidden; }
+/* pan-y: a finger moving up or down scrolls the page past the view; sideways orbits it */
+.rv-canvas { display: block; touch-action: pan-y; cursor: grab; }
+.rv-canvas:focus { outline: none; }
+.rv-canvas:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.rv-canvas:active { cursor: grabbing; }
+.rv-tools { position: absolute; top: 4px; right: 4px; display: flex; gap: 2px; }
+.rv-tools .btn { padding: 1px 6px; font-size: 11.5px; }
+.sim-view { margin: 4px 0 10px; }
+.sim-view-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 4px; font-size: 13px; }
+.sim-joints { font-size: 12px; margin-top: 3px; white-space: pre-wrap; }
+.pos-table tr.pos-row { cursor: pointer; }
+.pos-table tr.sel td { background: var(--sel-bg); }
+.view-btn { padding: 0 4px; font-size: 12px; }
+.view-btn.on { color: var(--accent); }
+.live-pose { margin-bottom: 12px; }
+.pos-prhead { margin: 14px 0 4px; font-size: 13px; }
+
+/* ---- program path (Code tab) ---- */
+.path-panel { display: flex; flex-wrap: wrap; gap: 10px; margin: 6px 0; padding: 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); }
+.path-panel .robot-view { flex: 1 1 320px; max-width: 480px; height: 230px; }
+.path-side { flex: 1 1 280px; min-width: 0; display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
+.path-ctl { display: flex; align-items: center; gap: 6px; }
+.path-ctl input[type="range"] { flex: 1; min-width: 0; }
+.path-read { font-size: 12px; }
+.path-move { color: var(--ink); }
+.path-sigrow { display: flex; align-items: center; gap: 6px; }
+.path-signals { flex: 1; min-width: 0; padding: 3px 6px; border: 1px solid var(--line); border-radius: 4px; background: var(--code-bg); color: var(--ink); font: 12px ui-monospace, Consolas, monospace; }
+.path-hints { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; font-size: 12px; }
+.path-hints .btn { padding: 0 6px; font-size: 11px; }
+.path-warns summary { cursor: pointer; color: var(--muted); }
+.path-warn { padding: 1px 0; font-size: 12px; color: var(--muted); }
+.cline.path-cur { background: var(--sel-bg); box-shadow: inset 3px 0 var(--accent); }
+.editor-hl .ln-path { background: var(--sel-bg); }
+
+/* ---- reference positions ---- */
+.ref-table td.n { white-space: nowrap; }
+.ref-table tr.ref-off td { opacity: .55; }
+.ref-table td.ref-edit { color: var(--accent); font-weight: 600; }
+.ref-editor { overflow-x: auto; margin: 8px 0; padding: 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); }
+.ref-head { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 6px; font-size: 13px; }
+.ref-grid { display: grid; grid-template-columns: max-content repeat(6, minmax(64px, 1fr)); gap: 4px 8px; align-items: center; max-width: 720px; font-size: 12px; }
+.ref-grid .n { text-align: center; }
+.ref-num { width: 100%; min-width: 0; max-width: 90px; padding: 2px 4px; border: 1px solid var(--line); border-radius: 4px; background: var(--code-bg); color: var(--ink); font: 12px ui-monospace, Consolas, monospace; }
+.ref-over { color: var(--warn); font-weight: 600; }
+.ref-writers { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 6px; font-size: 12px; }
+.ref-new { display: flex; align-items: center; gap: 8px; margin: 6px 0; }
+.ref-new .ref-num { max-width: 80px; }
+.path-refs { font-size: 12px; }
+.path-refs summary { cursor: pointer; color: var(--muted); }
+.ref-row { display: grid; grid-template-columns: minmax(90px, 30%) 1fr; gap: 2px 8px; align-items: center; padding: 2px 0; }
+.ref-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ref-strip { position: relative; height: 12px; border-radius: 3px; background: var(--panel-2); border: 1px solid var(--line); }
+.ref-span { position: absolute; top: 0; bottom: 0; background: var(--on); opacity: .75; border-radius: 2px; cursor: pointer; }
+.ref-cursor { position: absolute; top: -2px; bottom: -2px; width: 2px; margin-left: -1px; background: var(--accent); pointer-events: none; }
+.ref-txt { grid-column: 1 / -1; }

@@ -8,6 +8,8 @@
   // (absent only if js/tpshapes.js was never built — the grammar still runs)
   var TPS = window.FanucSyntax || null, TP_DICT = window.TP_SHAPES || null;
   var CMP = window.Complete || null;
+  // The SimBot port: js/sim/*.js (generated) behind js/simkit.js. Plain scripts, no work at load.
+  var SK = window.SimKit || null;
   var STORE_KEY_V1 = 'fanuc-tp-studio.programs.v1';
   var STORE_KEY_V2 = 'fanuc-tp-studio.programs.v2';
   /* v3: one library per robot. Each robot's programs live under their own
@@ -26,6 +28,12 @@
    * it can re-read that backup's NUMREG/IOSTATE for register and I/O names
    * (cheap over the bridge; far smaller than persisting the parsed tables). */
   var LIB_DIR_KEY = 'fanuc-tp-studio.libdir.v1';
+  /* Per library: the robot's model, frames and start pose out of its backup
+   * (parsed down to a few KB), or the model picked by hand when there is no
+   * backup. Kept so a refresh, or a browser-picked folder with no path to
+   * re-read, still knows the robot. */
+  var SIM_PREFIX = 'fanuc-tp-studio.sim.v1.';
+  var SIM_FIELDS = ['manual', 'spec', 'frames', 'curpos', 'taken', 'source', 'prFrames', 'runSig', 'refpos', 'refEdits', 'refTyped', 'refFrom'];
 
   var state = {
     programs: {},          // NAME -> { parsed, analysis, source, origin }
@@ -47,6 +55,14 @@
     backupAll: null,       // multi-robot backup in progress / its last result
     subnets: null,         // the bridge PC's own networks, for the default CIDR
     dirExtern: null,       // {lib, source, registers, io, posregs, info} — label data + VERSION.DG report from an opened folder
+    sim: null,             // {lib, manual, spec, frames, curpos, taken, source, rev} — what the simulation knows of this library's robot
+    simReading: false,     // Positions tab: reading the model off the connected robot
+    prReport: null,        // {n: {kind, rows, computed}} reach verdicts of the PRs, from the active library's POSREG
+    prPickOpen: {},        // {n: true} PR rows showing their UF/UT picker
+    posSel: null,          // the point the wireframe draws: {kind:'P', prog, id} | {kind:'PR', n, row}
+    pathOpen: false,       // the Code tab's Path panel (the program's TCP path, scrubbed against the listing); persisted
+    pathPos: 0,            // where the scrubber is: move index + fraction through it
+    pathFor: null,         // the program that position belongs to
     dirStatus: null,
     compare: null,         // { label, programs: {NAME: source}, results, open: name|null }
     pair: null,            // { a, b } two-program comparison
@@ -215,6 +231,7 @@
       if (typeof p.splitPct === 'number' && p.splitPct >= 20 && p.splitPct <= 80) state.splitPct = p.splitPct;
       if (typeof p.showAllProgs === 'boolean') state.showAllProgs = p.showAllProgs;
       if (typeof p.showData === 'boolean') state.showData = p.showData;
+      if (typeof p.pathOpen === 'boolean') state.pathOpen = p.pathOpen;
       if (['used', 'r', 'pr', 'io'].indexOf(p.dataSeg) !== -1) state.dataSeg = p.dataSeg;
       if (['r', 'pr', 'sr', 'f', 'io'].indexOf(p.dataTab) !== -1) state.dataTab = p.dataTab;
       if (typeof p.dataUsedOnly === 'boolean') state.dataUsedOnly = p.dataUsedOnly;
@@ -253,7 +270,7 @@
         xrefFolded: state.xrefFolded, xrefHideUnused: state.xrefHideUnused, liveEvery: state.liveEvery,
         lastRobot: state.lastRobot || null, backupPick: state.backupPick,
         theme: state.theme, splitPct: state.splitPct,
-        showAllProgs: state.showAllProgs, showData: state.showData, dataSeg: state.dataSeg,
+        showAllProgs: state.showAllProgs, showData: state.showData, pathOpen: state.pathOpen, dataSeg: state.dataSeg,
         dataTab: state.dataTab, dataUsedOnly: state.dataUsedOnly,
         dataHideUsage: state.dataHideUsage
       }));
@@ -335,6 +352,8 @@
   }
 
   function rebuildDerived() {
+    // the maths holds one robot at a time: point it at this library's
+    if (SK) SK.use(state.sim);
     var active = activePrograms();
     state.graph = A.buildCallGraph(active);
     state.xref = A.buildGlobalXref(active);
@@ -352,6 +371,11 @@
         });
       });
     });
+    // taught points the robot cannot reach or can only reach past a limit
+    if (SK) SK.pointFindings(active).forEach(function (f) { state.findings.push(f); });
+    // and the same for position registers, from the active library's POSREG only
+    state.prReport = SK ? SK.prReport(active, state.extern && state.extern.posregs, state.sim) : null;
+    if (SK) SK.prFindings(state.prReport).forEach(function (f) { state.findings.push(f); });
     // live names: the controller's CURRENT register/PR/IO comments, shown in
     // place of whatever stale comment the program text was exported with
     state.liveNames = null;
@@ -419,6 +443,187 @@
     if (state.selected === name) state.selected = Object.keys(state.programs)[0] || null;
     rebuildDerived();
     persist();
+    render();
+  }
+
+  /* ---- the robot the simulation runs on ---- */
+  function loadSimStore(id) {
+    var sim = { lib: id, rev: 1 };
+    SIM_FIELDS.forEach(function (k) { sim[k] = null; });
+    try {
+      var d = JSON.parse(localStorage.getItem(SIM_PREFIX + id) || 'null');
+      if (d) SIM_FIELDS.forEach(function (k) { if (d[k] !== undefined) sim[k] = d[k]; });
+    } catch (e) { /* corrupt or unavailable — start empty */ }
+    state.sim = sim;
+  }
+
+  function saveSimStore() {
+    var sim = state.sim;
+    if (!sim) return;
+    try {
+      var out = {};
+      SIM_FIELDS.forEach(function (k) { out[k] = sim[k]; });
+      localStorage.setItem(SIM_PREFIX + sim.lib, JSON.stringify(out));
+    } catch (e) { /* storage unavailable — session-only */ }
+  }
+
+  /* Take what a backup read found for the library it was read into. Only what
+   * that read found: a re-read that lacks FRAME.DG keeps the frames it had.
+   * Returns false when the library has moved on. */
+  function adoptSim(lib, bundle) {
+    if (!bundle || lib !== state.library) return false;
+    if (!state.sim || state.sim.lib !== lib) loadSimStore(lib);
+    ['spec', 'frames', 'curpos', 'taken', 'source', 'refpos'].forEach(function (k) { if (bundle[k]) state.sim[k] = bundle[k]; });
+    state.sim.rev++;
+    saveSimStore();
+    return true;
+  }
+
+  /* Judge a Cartesian PR in this UF/UT instead of the ones its moves select;
+   * null clears it. Remembered per library with the rest of the sim data. */
+  function setPrFrame(n, uf, ut) {
+    if (!state.sim) loadSimStore(state.library);
+    var m = state.sim.prFrames = state.sim.prFrames || {};
+    if (uf === null || ut === null) delete m[n]; else m[n] = { uf: uf, ut: ut };
+    state.sim.rev++;
+    saveSimStore();
+    rebuildDerived();
+    render();
+  }
+
+  /* ---- reference position what-ifs ----
+   * The backup's numbers are never overwritten: an edit is kept beside them
+   * (sim.refEdits, by id) and laid over them; a position made up here lives in
+   * sim.refTyped. Neither reaches a robot. refRev tells the Path panel to run
+   * again; it is not stored. */
+  function refChanged() {
+    state.sim.refRev = (state.sim.refRev || 0) + 1;
+    saveSimStore();
+    render();
+  }
+
+  /* patch: {axis, field: 'value'|'tol'|'enabled', v} or {key: 'enabled'|'signal', v} */
+  function patchRef(rp, p) {
+    if (!state.sim) loadSimStore(state.library);
+    var sim = state.sim;
+    if (rp.source === 'typed') {
+      var t = (sim.refTyped || []).filter(function (x) { return x.id === rp.id; })[0];
+      if (!t) return;
+      if (p.axis !== undefined) t.axes[p.axis][p.field] = p.v; else t[p.key] = p.v;
+    } else {
+      var all = sim.refEdits = sim.refEdits || {};
+      var e = all[rp.id] = all[rp.id] || { axes: [{}, {}, {}, {}, {}, {}] };
+      if (p.axis !== undefined) e.axes[p.axis][p.field] = p.v; else e[p.key] = p.v;
+      if (SK.refNoop(sim, rp.id, e)) delete all[rp.id];   // back to the backup's numbers
+    }
+    refChanged();
+  }
+
+  function resetRef(rp) {
+    var sim = state.sim;
+    if (!sim) return;
+    if (rp.source === 'typed') sim.refTyped = (sim.refTyped || []).filter(function (x) { return x.id !== rp.id; });
+    else if (sim.refEdits) delete sim.refEdits[rp.id];
+    if (state.posSel && state.posSel.kind === 'REF' && state.posSel.id === rp.id && rp.source === 'typed') state.posSel = null;
+    refChanged();
+  }
+
+  function teachRef(tol) {
+    var sim = state.sim, j = sim && sim.curpos && sim.curpos.joints;
+    if (!j) { toast('This library has no CURPOS.DG to teach from.'); return; }
+    if (!(tol > 0)) { toast('Give a tolerance in degrees first: there is no sensible default.'); return; }
+    var rp = SK.refTeach(sim, j, tol, 'new');
+    if (!rp) { toast('All 64 reference position slots are in use.'); return; }
+    sim.refTyped = (sim.refTyped || []).concat([rp]);
+    state.posSel = { kind: 'REF', id: rp.id };
+    refChanged();
+  }
+
+  /* ---- reference positions on a robot, over KCL ----
+   * Read: all 64 slots in one GET through the bridge, into this robot's own
+   * library (sim.refFrom says where and when). Write: one position, from a copy
+   * read that way; the bridge refuses unless the controller answers, no program
+   * is running and the slot is still that copy, saves the before-values, sends
+   * each change once and reads the slot back. The page asks first. */
+  function kclLibrary() { return !!(state.server && state.robot.ip && state.library === state.robot.ip); }
+
+  function robotLabel() {
+    var n = (state.knownRobots || []).filter(function (x) { return x.ip === state.robot.ip; }).map(function (x) { return x.name; })[0];
+    return n ? n + ' (' + state.robot.ip + ')' : state.robot.ip;
+  }
+
+  function readRefFromRobot(then) {
+    if (!kclLibrary() || state.refBusy) return;
+    var ip = state.robot.ip;
+    state.refBusy = true;
+    render();
+    api('/api/robot/refpos?ip=' + encodeURIComponent(ip)).then(function (b) {
+      if (state.library !== ip) return;
+      if (!state.sim) loadSimStore(ip);
+      state.sim.refpos = b.positions;
+      state.sim.refFrom = { ip: ip, at: new Date().toISOString(), via: 'KCL' };
+      state.refIgnore = b.ignoreTasks || [];     // the bridge's list, shown in the write's confirm box
+      if (then) then();
+      toast(b.positions.length + ' reference positions read from ' + robotLabel() + '.', 3000);
+    }).catch(function (e) {
+      toast('Could not read reference positions: ' + e.message, 8000);
+    }).then(function () {
+      state.refBusy = false;
+      refChanged();
+    });
+  }
+
+  function canWriteRef(rp) {
+    var f = state.sim && state.sim.refFrom;
+    return kclLibrary() && !!f && f.ip === state.robot.ip && SK.refOrigin(rp) !== 'backup';
+  }
+
+  function writeRef(rp) {
+    if (!canWriteRef(rp) || state.refBusy) return;
+    var copy = function (x) { return { enabled: !!x.enabled, axes: x.axes.map(function (a) { return { value: a.value, tol: a.tol }; }) }; };
+    var base = rp.original || null;                  // an edit: the robot's copy; a made-up one: an untaught slot
+    var before = base ? copy(base) : { enabled: false, axes: [0, 1, 2, 3, 4, 5].map(function () { return { value: 0, tol: 0 }; }) };
+    var after = copy(rp);
+    if (rp.axes.some(function (a) { return a.enabled === false; })) { toast('"checked" off is a what-if only: the controller has no per-axis switch. Widen the window instead.', 7000); return; }
+    if ((base ? base.signal : 0) !== (rp.signal || 0) && (base || rp.signal)) { toast('The DO number is not something this app writes. Put it back, or change it on the pendant.', 7000); return; }
+    var lines = [];
+    after.axes.forEach(function (a, i) {
+      var b = before.axes[i];
+      if (Math.abs(a.value - b.value) > 0.0005) lines.push('J' + (i + 1) + ' angle   ' + fmtDeg(b.value) + ' \u2192 ' + fmtDeg(a.value) + '\u00b0');
+      if (Math.abs(a.tol - b.tol) > 0.0005) lines.push('J' + (i + 1) + ' window  \u00b1' + fmtDeg(b.tol) + ' \u2192 \u00b1' + fmtDeg(a.tol) + '\u00b0');
+    });
+    if (after.enabled !== before.enabled) lines.push('enabled  ' + (before.enabled ? 'yes' : 'no') + ' \u2192 ' + (after.enabled ? 'yes' : 'no') + '   (not yet tried on a real controller)');
+    if (!lines.length) { toast('Nothing differs from the robot\u2019s copy.'); return; }
+    if (!confirm('Write reference position ' + rp.id + (rp.comment ? ' "' + rp.comment + '"' : '') + ' on ' + robotLabel() + '\n\n    ' + lines.join('\n    ') +
+        '\n\nThe window decides when ' + (rp.signal ? 'DO[' + rp.signal + ']' : 'its output') + ' turns ON, and interlocks read that.' +
+        '\nEach change is sent once and never retried. The slot\u2019s current values are saved first. ' + (state.refIgnore && state.refIgnore.length ? 'Refused if a program is running (not counted: ' + state.refIgnore.join(', ') + ', named in the bridge settings)' : 'Refused if a program is running') + ', or if the slot is no longer the copy shown here.')) return;
+    state.refBusy = true;
+    render();
+    postJSON('/api/robot/refpos/write', {
+      ip: state.robot.ip, slot: rp.id, before: before, after: after,
+      user: state.robot.ftpUser || undefined, pass: state.robot.ftpPass || undefined
+    }).then(function (b) {
+      if (!b.ok) throw Object.assign(new Error(b.error || 'the controller did not take the change'), { sent: b.sentAny });
+      // the robot now holds it: the edit is no longer a what-if
+      if (state.sim.refEdits) delete state.sim.refEdits[rp.id];
+      state.sim.refTyped = (state.sim.refTyped || []).filter(function (x) { return x.id !== rp.id; });
+      toast('Reference position ' + rp.id + ' written to ' + robotLabel() + ' and read back.' + (b.ignoredTasks && b.ignoredTasks.length ? ' (' + b.ignoredTasks.join(', ') + ' was running and is not counted.)' : '') + ' Before-values: ' + b.snapshot, 9000);
+      return true;
+    }).catch(function (e) {
+      toast((e.sent ? 'Sent, but not cleanly: ' : 'Not written: ') + e.message, 12000);
+      return !!e.sent;                               // something may have changed on the robot
+    }).then(function (reread) {
+      state.refBusy = false;
+      if (reread) readRefFromRobot(); else refChanged();
+    });
+  }
+
+  function setSimModel(key) {
+    if (!state.sim) loadSimStore(state.library);
+    state.sim.manual = key || null;
+    state.sim.rev++;
+    saveSimStore();
+    rebuildDerived();
     render();
   }
 
@@ -500,8 +705,14 @@
       var dir = libDirs()[id];
       if (dir) { setLibDir(next, dir); setLibDir(id, null); }
     } catch (e) { /* storage unavailable — the rename is session-only */ }
+    try {
+      var simStored = localStorage.getItem(SIM_PREFIX + id);
+      if (simStored !== null) localStorage.setItem(SIM_PREFIX + next, simStored);
+      localStorage.removeItem(SIM_PREFIX + id);
+    } catch (e) { /* storage unavailable */ }
     if (state.library === id) {
       state.library = next;
+      if (state.sim && state.sim.lib === id) state.sim.lib = next;
       if (state.dirExtern && state.dirExtern.lib === id) state.dirExtern.lib = next;
       persist();
     }
@@ -518,6 +729,7 @@
     try {
       localStorage.removeItem(libStoreKey(id));
       localStorage.removeItem(viewKey(id));
+      localStorage.removeItem(SIM_PREFIX + id);
     } catch (e) { /* storage unavailable */ }
     setLibDir(id, null);
   }
@@ -573,6 +785,7 @@
     state.pair = null;
     state.checksProg = null;
     state.dirExtern = null;         // register/IO names belong to the library they came from
+    loadSimStore(id);               // and so does the robot model the simulation runs on
     loadLibraryStore(id);
     state.selected = Object.keys(state.programs)[0] || null;
     loadViewState();                // each library remembers its own tabs
@@ -593,6 +806,7 @@
     readExtern(dir, id).then(function (ex) {
       if (!ex || state.library !== id) return;
       state.dirExtern = ex;
+      adoptSim(id, ex.sim);
       rebuildDerived();
       render();
     });
@@ -632,6 +846,7 @@
         }
       }
       state.library = localStorage.getItem(ACTIVE_LIB_KEY) || LOCAL_LIB;
+      loadSimStore(state.library);
       loadLibraryStore(state.library);
       state.selected = Object.keys(state.programs)[0] || null;
       loadViewState();   // reopen the tabs and program from before the refresh
@@ -836,6 +1051,18 @@
         if (!dx || dx.lib !== intoLib) dx = { lib: intoLib, source: 'backup ' + fo.folder, registers: null, io: null, posregs: null };
         dx.info = info;
         state.dirExtern = dx;
+        render();
+      });
+      if (SK) SK.readBundle(all, function (f) {
+        return new Promise(function (resolve, reject) {
+          var reader = new FileReader();
+          reader.onload = function () { resolve(String(reader.result)); };
+          reader.onerror = function () { reject(new Error('Could not read ' + f.name)); };
+          reader.readAsText(f);
+        });
+      }, 'backup ' + fo.folder).then(function (b) {
+        if (gen !== libGen || !adoptSim(intoLib, b)) return;
+        rebuildDerived();
         render();
       });
     }
@@ -2292,6 +2519,10 @@
     var posregVa = files.find(function (f) { return /^posreg\.va$/i.test(f.name); });
     var extern = { lib: lib, source: 'backup ' + dirPath, registers: null, io: null, posregs: null };
     var loads = [];
+    // the robot's model, frames and start pose, for the simulation
+    if (SK) loads.push(SK.readBundle(files, function (file) {
+      return api('/api/dir/file?path=' + encodeURIComponent(file.path)).then(function (f) { return f.content; });
+    }, 'backup ' + dirPath).then(function (b) { extern.sim = b; }).catch(function () {}));
     loads.push(readBackupInfo(files, function (file) {
       return api('/api/dir/file?path=' + encodeURIComponent(file.path)).then(function (f) { return f.content; });
     }).then(function (info) { extern.info = info; }));
@@ -2308,7 +2539,7 @@
       extern.io = VA.parseIOComments(f.content);
     }).catch(function () {}));
     return Promise.all(loads).then(function () {
-      return (extern.registers || extern.io || extern.posregs || extern.info) ? extern : null;
+      return (extern.registers || extern.io || extern.posregs || extern.info || extern.sim) ? extern : null;
     });
   }
 
@@ -2366,6 +2597,7 @@
       readExternFiles(b.files, b.path, intoLib).then(function (ex) {
         if (!ex || state.library !== intoLib) return;
         state.dirExtern = ex;
+        adoptSim(intoLib, ex.sim);
         rebuildDerived();
         render();
       });
@@ -3376,6 +3608,7 @@
         cl.classList.add('cur');
         var src = cl.querySelector('.src');
         markDataLine(src ? src.textContent : '');
+        if (box.__pathLine) box.__pathLine(+cl.getAttribute('data-line'));   // the Path panel's scrubber goes to this line's move
       }
       // Ctrl+click, as in the editor: a plain click on a call is only a
       // click in the listing (placing a line, starting a selection)
@@ -4377,6 +4610,7 @@
       h('span', { style: 'flex:1' }),
       codeSizeControl()
     ].concat(progActions(p, [
+      SK ? pathToggle(function () { render(); }) : null,
       h('button', {
         class: 'btn', text: 'Side-by-side', title: 'Open a second program next to this one (or drag its tab off the strip)',
         onclick: function () {
@@ -4391,7 +4625,24 @@
     pane.classList.add('viewing');   // toolbar stays put, the code scrolls (as in a split half)
     var banner = uploadBanner(p.parsed.name);
     if (banner) pane.appendChild(banner);
-    pane.appendChild(buildCodeBox(p));
+    var cb = buildCodeBox(p);
+    if (SK && state.pathOpen) {
+      var pp = pathPanel(p, {
+        // a draft left from the editor is what the run is of, saved or not
+        getText: function () { return state.editDrafts[p.parsed.name] !== undefined ? state.editDrafts[p.parsed.name] : null; },
+        reveal: function (line, o) {
+          var old = cb.querySelector('.cline.path-cur');
+          if (old) old.classList.remove('path-cur');
+          var el = line === null ? null : cb.querySelector('.cline[data-line="' + line + '"]');
+          if (!el) return;
+          el.classList.add('path-cur');
+          if (o && o.scroll) el.scrollIntoView({ block: 'nearest' });
+        }
+      });
+      cb.__pathLine = pp.followLine;
+      pane.appendChild(pp.el);
+    }
+    pane.appendChild(cb);
   }
 
   /* The one live editor (full-page or a split half). Dirty means the text no
@@ -4513,14 +4764,33 @@
       issues.forEach(function (iss) {
         iss.rows.forEach(function (r) { if (!byRow[r] || iss.level === 'error') byRow[r] = iss; });
       });
-      // the trailing newline keeps the last line scrollable in step with the textarea
-      hl.innerHTML = rows.map(function (raw, i) {
+      hlRows = rows.map(function (raw, i) {
         var html = highlightSourceLine(raw);
         var iss = byRow[i];
         return iss ? '<span class="' + (iss.level === 'error' ? 'ln-err' : 'ln-unk') + '">' + html + '</span>' : html;
-      }).join('\n') + '\n';
+      });
+      drawHl();
       syncScroll();
       renderStatus();
+    }
+    /* The row the program path is on (the Code tab's Path panel) is marked in
+     * the coloured copy, so no typed text moves and the caret is not touched. */
+    var hlRows = [], pathRow = -1;
+    function drawHl() {
+      // the trailing newline keeps the last line scrollable in step with the textarea
+      hl.innerHTML = hlRows.map(function (html, i) {
+        return i === pathRow ? '<span class="ln-path">' + html + '</span>' : html;
+      }).join('\n') + '\n';
+    }
+    function markRow(row, o) {
+      pathRow = row;
+      drawHl();
+      if (row < 0 || !ta.isConnected || (o && o.scroll === false)) return;
+      var m = colMetrics(), top = m.padT + row * m.lh;
+      if (top < ta.scrollTop + m.lh || top > ta.scrollTop + ta.clientHeight - 2 * m.lh) {
+        ta.scrollTop = Math.max(0, top - ta.clientHeight / 3);
+      }
+      syncScroll();
     }
     /* The overlay must have EXACTLY the textarea's client box. The textarea
      * carries scrollbars and the overlay does not, so with inset:0 the
@@ -5114,6 +5384,7 @@
       state.editDrafts[oldName] = ta.value;
       paintDocTabs();                  // the tab colours the moment it differs
       acUpdate();
+      if (opts.onEdit) opts.onEdit();
       if (repaintQueued) return;
       repaintQueued = true;
       requestAnimationFrame(function () { repaintQueued = false; paint(); });
@@ -5121,6 +5392,12 @@
     ta.addEventListener('scroll', syncScroll);
     ta.addEventListener('keyup', renderStatus);
     ta.addEventListener('click', renderStatus);
+    if (opts.onCaret) {
+      var lastRow = -1;
+      var caret = function () { var r = caretRow(); if (r !== lastRow) { lastRow = r; opts.onCaret(r); } };
+      ta.addEventListener('keyup', caret);
+      ta.addEventListener('click', caret);
+    }
     paint();
     /* Size the overlay once in the DOM, and open at the CODE, not the
      * header — nobody edits /ATTR. The caret lands after /MN and the view
@@ -5246,18 +5523,31 @@
       // repaint hook all live in here — hand them out so any editor surface
       // (full page or a split half) can mount them
       statusBar: statusBar, problems: problems, snipWrap: snipWrap,
-      paint: paint, renderStatus: renderStatus
+      paint: paint, renderStatus: renderStatus, markRow: markRow
     };
   }
 
   function renderEditor(pane, p) {
     var oldName = p.parsed.name;
-    var ed = buildEditorCore(p, {});
+    // the Path panel follows the caret and re-runs when typing pauses; it is
+    // built after the editor, which it reads and marks through these
+    var pp = null;
+    var ed = buildEditorCore(p, {
+      onCaret: function (row) { if (pp) pp.followRow(row); },
+      onEdit: function () { if (pp) pp.schedule(); }
+    });
     var status = ed.status;
     var save = ed.save;
     var saveAndSend = ed.saveAndSend;
     var editorWrap = ed.el;
     var ta = ed.ta;
+
+    function makePath() {
+      return pathPanel(p, {
+        getText: function () { return ta.value; },
+        reveal: function (line, o) { ed.markRow(line === null ? -1 : SK.rowOfLine(ta.value, line), o); }
+      });
+    }
 
     var bar = h('div', { class: 'code-toolbar' }, [
       h('span', { class: 'title', text: 'Editing ' + oldName }),
@@ -5265,6 +5555,11 @@
       status,
       h('span', { style: 'flex:1' }),
       codeSizeControl(),
+      // in place: a render() here would reopen the editor and lose the caret
+      SK ? pathToggle(function (on) {
+        if (on && !pp) { pp = makePath(); editorWrap.parentNode.insertBefore(pp.el, editorWrap); }
+        else if (!on && pp) { pp.el.remove(); pp = null; ed.markRow(-1); }
+      }) : null,
       TPS ? ed.snipWrap : null,
       TPS ? h('button', {
         class: 'btn', text: 'Renumber',
@@ -5293,6 +5588,7 @@
     if (p.origin.type === 'robot' && !(state.server && state.robot.ip)) {
       pane.appendChild(h('p', { class: 'muted', text: 'This program was read from robot ' + p.origin.ip + '. Connect to the robot (Robot tab) to send edits back over FTP with the snapshot/auto-restore safety net.' }));
     }
+    if (SK && state.pathOpen) { pp = makePath(); pane.appendChild(pp.el); }
     pane.appendChild(editorWrap);
     pane.appendChild(ed.statusBar);
     pane.appendChild(ed.problems);
@@ -7170,6 +7466,8 @@
   var SEV_LABEL = { error: 'Error', warn: 'Warning', info: 'Info' };
   var RULE_NAMES = {
     'syntax-error': 'Syntax the controller will refuse',
+    'point-unreachable': 'Taught point the robot cannot reach',
+    'point-limit': 'Taught point past a joint limit',
     'jump-to-missing-label': 'Jump to a missing label',
     'duplicate-label': 'Duplicate label definition',
     'unreachable-code': 'Unreachable code',
@@ -7397,27 +7695,489 @@
 
   /* ---- positions tab ---- */
 
-  function renderPositions(pane) {
-    var p = current();
-    if (!p) return;
-    pane.appendChild(h('div', { class: 'code-toolbar' }, [
-      h('span', { class: 'title', text: p.parsed.name }),
-      h('span', { class: 'muted', text: p.parsed.positions.length + ' taught position' + (p.parsed.positions.length === 1 ? '' : 's') })
-    ]));
-    if (!p.parsed.positions.length) {
-      pane.appendChild(h('p', { class: 'muted', text: 'This program has no /POS section (it may use only position registers).' }));
+  /* ---- robot wireframe (js/robotview.js) ----
+   * The pane is rebuilt with innerHTML = '' on every render, so a view is
+   * built from state each time; the camera lives in RobotView and survives. */
+  function robotView(getGeometry) {
+    var host = h('div', { class: 'robot-view' });
+    host.__rv = window.RobotView.mount(host, getGeometry);   // { redraw }: a caller that changes what it hands back redraws
+    return host;
+  }
+
+  /* What a selection means: a verdict, a title and the options the drawing
+   * needs. A PR is drawn under the frame pair of the row picked. */
+  function pointInfo(sel) {
+    if (!SK || !sel) return null;
+    if (sel.kind === 'REF') {
+      var rp = SK.refList(state.sim).filter(function (r) { return r.id === sel.id; })[0];
+      var rv = rp && SK.refVerdict(rp);
+      if (!rv) return null;
+      return { title: 'Ref ' + rp.id + (rp.comment ? ' ' + rp.comment : '') + (rp.signal ? ' · DO[' + rp.signal + ']' : ''),
+        v: rv, opts: { label: 'ref ' + rp.id }, rep: null, row: null };
+    }
+    if (sel.kind === 'P') {
+      var pr = state.programs[sel.prog], pos = null;
+      if (pr) pr.parsed.positions.forEach(function (x) { if (x.id === sel.id) pos = x; });
+      var g = pos && pos.groups[0];
+      if (!g) return null;
+      var t = 'P[' + pos.id + (pos.name ? ':' + pos.name : '') + ']';
+      return { title: t + (g.rep === 'joint' ? '' : ' · UF' + (g.uf == null ? 0 : g.uf) + '/UT' + (g.ut == null ? 0 : g.ut)),
+        v: SK.verdict(g), opts: { label: t, uf: g.uf == null ? 0 : g.uf }, rep: null, row: null };
+    }
+    var rep = state.prReport && state.prReport[sel.n];
+    var row = rep && rep.rows[Math.min(sel.row || 0, rep.rows.length - 1)];
+    if (!row) return null;
+    var label = 'PR[' + rep.n + ']';
+    var d = SK.describePrRow(row, rep);
+    return { title: label + (rep.comment ? ' ' + rep.comment : '') + (d.pair ? ' · ' + d.pair : ''),
+      v: row.v, opts: { label: label, uf: row.uf }, rep: rep, row: row };
+  }
+
+  function jointsText(j) { return j.map(function (v, i) { return 'J' + (i + 1) + ' ' + v.toFixed(1); }).join('  '); }
+
+  /* The wireframe of one selected point or PR, with what it says beside it. */
+  function selectionView(sel, onClose) {
+    if (!SK || !window.RobotView) return null;
+    var info = pointInfo(sel);
+    if (!info) return null;
+    var d = info.rep ? SK.describePrRow(info.row, info.rep) : SK.describe(info.v);
+    var head = h('div', { class: 'sim-view-head' }, [
+      h('span', { class: 'mono', text: info.title }),
+      d.text ? h('span', { class: d.cls ? 'badge ' + d.cls : 'muted', text: d.text, title: d.title }) : null,
+      info.v.config ? h('span', { class: 'muted mono', text: info.v.config }) : null,
+      onClose ? h('button', { class: 'btn subtle', text: '×', title: 'Close the view', onclick: onClose }) : null
+    ]);
+    var box = h('div', { class: 'sim-view' }, [head,
+      robotView(function () { return SK.pointGeometry(info.v, info.opts) || { lines: [], note: 'no robot model — pick one above' }; }),
+      info.v.joints ? h('div', { class: 'muted mono sim-joints', text: jointsText(info.v.joints) }) : null]);
+    if (info.v.status === 'unknown') box.appendChild(h('div', { class: 'muted', text: info.v.note }));
+    return box;
+  }
+
+  /* The Live tab's arm: CURPOS.DG as read, drawn on this library's model. */
+  function livePose(d) {
+    if (!SK || !window.RobotView) return null;
+    var box = h('div', { class: 'live-pose' });
+    box.appendChild(h('h3', { text: 'Position' }));
+    if (!d.cur) { box.appendChild(h('p', { class: 'muted', text: 'Reading CURPOS.DG…' })); return box; }
+    if (d.cur.error) { box.appendChild(h('p', { class: 'muted', text: 'Could not read CURPOS.DG: ' + d.cur.error })); return box; }
+    if (state.library !== state.robot.ip) {
+      box.appendChild(h('p', { class: 'muted', text: 'This robot is not the loaded library, so its model is not known here. Pick its library in the sidebar to draw it.' }));
+      return box;
+    }
+    if (!SK.status().key) {
+      box.appendChild(h('p', { class: 'muted', text: 'No robot model for this library yet.' }));
+      box.appendChild(h('button', { class: 'btn subtle', text: state.simReading ? 'Reading…' : 'Read model from robot',
+        title: 'Read SYMOTN.VA and FRAME.DG from ' + state.robot.ip + ' (read only). Or pick a model on the Positions tab.', onclick: simReadFromRobot }));
+      return box;
+    }
+    var lg = SK.liveGeometry(d.cur, state.sim);
+    if (!lg) return null;
+    box.appendChild(robotView(function () { return lg.geom; }));
+    var w = lg.tcp;
+    box.appendChild(h('div', { class: 'muted mono sim-joints', text: jointsText(lg.joints) }));
+    box.appendChild(h('div', { class: 'muted mono sim-joints', text: 'X ' + w.x.toFixed(1) + '  Y ' + w.y.toFixed(1) + '  Z ' + w.z.toFixed(1) +
+      '  W ' + w.w.toFixed(1) + '  P ' + w.p.toFixed(1) + '  R ' + w.r.toFixed(1) + '  world · UF' + d.cur.uframe + '/UT' + d.cur.utool + ' · ' + lg.config }));
+    lg.notes.forEach(function (n) { box.appendChild(h('div', { class: 'sim-problem', text: n })); });
+    var rl = liveRefs(d);
+    if (rl) box.appendChild(rl);
+    return box;
+  }
+
+  /* The reference positions at the arm's live pose, against the DOs the robot is
+   * really driving: which are ON, and whether the geometry and the DO agree. */
+  function liveRefs(d) {
+    if (!d.io || d.io.error || !d.cur || !d.cur.joints) return null;
+    var pred = SK.refPredict(SK.refList(state.sim), d.cur.joints, d.io);
+    var judged = pred.filter(function (x) { return x.agree !== null; }), bad = judged.filter(function (x) { return !x.agree; });
+    var on = pred.filter(function (x) { return x.on || x.real; });
+    var row = h('div', { class: 'live-refs sim-joints' });
+    row.appendChild(h('span', { class: 'muted', text: 'Reference positions at this pose: ' }));
+    if (!on.length) row.appendChild(h('span', { class: 'muted', text: 'none ON' }));
+    on.forEach(function (x) {
+      var dis = x.agree === false;
+      row.appendChild(h('span', { class: dis ? 'badge warn' : 'badge ok', text: (x.rp.comment || 'ref ' + x.id) + (dis ? ' — predicts ' + (x.on ? 'ON' : 'OFF') + ', robot ' + (x.real ? 'ON' : 'OFF') : ' ✓'),
+        title: x.rp.signal ? 'DO[' + x.rp.signal + ']' : '' }));
+    });
+    row.appendChild(h('span', { class: bad.length ? 'sim-problem' : 'muted', text: ' · ' + (judged.length ? (judged.length - bad.length) + ' of ' + judged.length + ' DOs agree' : 'no DO states to compare') }));
+    return row;
+  }
+
+  /* What the simulation knows of this library's robot, and the way to change
+   * it: pick a model when no backup names one, or override the one it names. */
+  function simBar() {
+    var bar = h('div', { class: 'sim-bar' });
+    if (!SK) return bar;
+    var sum = SK.summary(state.sim);
+    var line = h('div', { class: 'sim-line' });
+    line.appendChild(h('span', { class: 'muted', text: sum.text }));
+    var sel = h('select', { 'aria-label': 'Robot model', title: 'Which robot these positions are judged against' });
+    sel.appendChild(h('option', { value: '', text: state.sim && state.sim.spec ? 'model from backup' : 'pick a robot model…' }));
+    SK.models().forEach(function (k) { sel.appendChild(h('option', { value: k, text: k })); });
+    sel.value = (state.sim && state.sim.manual) || '';
+    sel.addEventListener('change', function () { setSimModel(sel.value); });
+    line.appendChild(sel);
+    if (state.server && state.robot.ip && state.library === state.robot.ip) {
+      line.appendChild(h('button', {
+        class: 'btn subtle', text: state.simReading ? 'Reading…' : 'Read model from robot',
+        title: 'Read SYMOTN.VA, FRAME.DG and CURPOS.DG from ' + state.robot.ip + ' (read only)',
+        onclick: simReadFromRobot
+      }));
+    }
+    bar.appendChild(line);
+    sum.problems.concat(sum.notes || []).forEach(function (t, i) {
+      bar.appendChild(h('div', { class: i < sum.problems.length ? 'sim-problem' : 'muted', text: t }));
+    });
+    return bar;
+  }
+
+  /* A connected robot's library has no backup to take its model from, so read
+   * the three files the simulation needs, once, on a click. */
+  function simReadFromRobot() {
+    var ip = state.robot.ip, lib = state.library;
+    if (!SK || !state.server || !ip || lib !== ip || state.simReading) return;
+    state.simReading = true;
+    render();
+    SK.readBundle([{ name: 'SYMOTN.VA' }, { name: 'FRAME.DG' }, { name: 'CURPOS.DG' }], function (f) {
+      return liveFile(ip, f.name).then(function (b) { return b.content; });
+    }, 'robot ' + ip).then(function (b) {
+      state.simReading = false;
+      if (!b) toast('Could not read SYMOTN.VA or FRAME.DG from ' + ip + '.');
+      else if (adoptSim(lib, b)) rebuildDerived();
+      render();
+    });
+  }
+
+  /* ---- program path (the Code tab's Path panel) ----
+   * SimBot's interpreter runs the program (the editor's unsaved text when
+   * there is some, the saved one otherwise) and plans each move; the panel
+   * draws the TCP path and a scrubber over the moves. The scrubber and the
+   * listing follow each other: scrub, and the line the move comes from is
+   * marked (the editor's overlay, or the viewer's row); put the caret on a
+   * line (click a row in the viewer), and the scrubber goes to its move.
+   * Nothing here re-renders the pane, so an editor keeps its caret and text. */
+  var pathCache = { key: null, text: null, run: null };
+
+  function pathRun(name, text, p) {
+    var sig = (state.sim && state.sim.runSig && state.sim.runSig[name]) || '';
+    var draft = text !== null && text !== undefined && !sameEditText(text, p.source) ? text : null;
+    var key = [state.library, state.namesRev, name, sig, state.sim ? state.sim.rev : 0, state.sim ? state.sim.refRev || 0 : 0].join('|');
+    if (pathCache.key === key && pathCache.text === draft && pathCache.run) return pathCache.run;
+    var ps = SK.parseSignals(sig);
+    var run = SK.runPath({ programs: state.programs, entry: name, draft: draft, extern: state.extern, sim: state.sim, signals: ps.signals });
+    run.bad = ps.bad;
+    // where each reference position's output is ON along this run
+    run.refs = run.error ? [] : SK.refWatch(run, SK.refList(state.sim));
+    run.draft = draft !== null;
+    pathCache = { key: key, text: draft, run: run };
+    return run;
+  }
+
+  /* hooks: { getText() -> the text to run (null: the saved program),
+   *          reveal(line|null, {scroll}) -> mark that program line in the listing } */
+  function pathPanel(p, hooks) {
+    var name = p.parsed.name, run = null;
+    var pos = state.pathFor === name ? state.pathPos : 0;
+    var STEPS = 50;                              // slider notches per move
+    var box = h('div', { class: 'path-panel' });
+    var summary = h('div', { class: 'path-sum' });
+    var slider = h('input', { type: 'range', min: 0, max: 0, step: 1, value: 0, 'aria-label': 'Position along the program path', title: 'Scrub the program path' });
+    var prev = h('button', { class: 'btn subtle', text: '◀', title: 'Previous move', type: 'button' });
+    var next = h('button', { class: 'btn subtle', text: '▶', title: 'Next move', type: 'button' });
+    var readout = h('div', { class: 'path-read mono' });
+    var sigIn = h('input', {
+      type: 'text', class: 'path-signals', spellcheck: 'false', 'aria-label': 'Signals and registers to run with',
+      placeholder: 'DI[17]=ON  DO[201]=ON  R[30]=1',
+      title: 'Inputs and registers the run starts with, e.g. DI[17]=ON F[1]=0 R[30]=2. Unset inputs read OFF (registers 0). Kept per program, and used instead of the robot\'s own R[] value.'
+    });
+    var hints = h('div', { class: 'path-hints' });
+    var warns = h('details', { class: 'path-warns' });
+    var refBox = h('details', { class: 'path-refs', open: 'open' });
+    var cursors = [];                            // one per reference strip, moved with the scrubber
+    var view = robotView(function () { return run && !run.error ? SK.pathGeometry(run, pos) : null; });
+    var ctl = h('div', { class: 'path-ctl' }, [prev, slider, next]);
+    var side = h('div', { class: 'path-side' }, [summary, ctl, readout, h('div', { class: 'path-sigrow' }, [h('span', { class: 'muted', text: 'Run with' }), sigIn]), hints, refBox, warns]);
+    box.appendChild(view);
+    box.appendChild(side);
+    sigIn.value = (state.sim && state.sim.runSig && state.sim.runSig[name]) || '';
+
+    function segCount() { return run && run.plan ? run.plan.segments.length : 0; }
+
+    function reveal(scroll) {
+      var s = run && run.plan ? run.plan.segments[Math.floor(Math.min(pos, Math.max(0, segCount() - 1)))] : null;
+      var mine = s && String(s.program).toUpperCase() === String(run.entryName).toUpperCase();
+      hooks.reveal(mine ? s.lineNo : null, { scroll: scroll });
+    }
+
+    function paintReadout() {
+      readout.innerHTML = '';
+      if (!segCount()) return;
+      var i = Math.min(Math.floor(pos), segCount() - 1), d = SK.describeSegment(run, i);
+      readout.appendChild(h('span', { text: 'move ' + (i + 1) + '/' + segCount() + '  ' }));
+      readout.appendChild(h('span', { class: 'path-move', text: d.text }));
+      readout.appendChild(h('span', { class: 'muted', text: '  ' + [d.speed, d.term, d.pair, (String(d.program).toUpperCase() === String(run.entryName).toUpperCase() ? '' : 'in ' + d.program + ' ') + 'line ' + d.line, d.seconds.toFixed(2) + ' s'].filter(Boolean).join(' · ') }));
+      d.flags.forEach(function (f) { readout.appendChild(h('div', { class: 'sim-problem', text: f })); });
+    }
+
+    function setPos(v, from) {
+      var n = segCount();
+      pos = Math.max(0, Math.min(n, v));
+      state.pathPos = pos;
+      state.pathFor = name;
+      slider.value = String(Math.round(pos * STEPS));
+      if (cursors.length && n) {
+        var sg = run.plan.segments[Math.min(Math.floor(pos), n - 1)], t = sg.t0 + (pos >= n ? 1 : pos - Math.floor(pos)) * sg.duration;
+        cursors.forEach(function (c) { c.style.left = (t / (run.duration || 1) * 100) + '%'; });
+      }
+      paintReadout();
+      if (view.__rv) view.__rv.redraw();
+      reveal(from !== 'init');
+    }
+
+    /* Each reference position the run turns ON, or comes close to: a strip over
+     * the run's time with its ON spans (click one to go there) and, in words,
+     * how solidly it is inside its window and how near it comes to turning ON
+     * while it is off — in degrees, the number a pendant cannot show. */
+    function paintRefs() {
+      refBox.innerHTML = '';
+      cursors = [];
+      var refs = run && run.refs ? run.refs : [], by = {};
+      SK.refList(state.sim).forEach(function (r) { by[r.id] = r; });
+      var rows = refs.filter(function (w) { return !w.inert && by[w.id] && (w.spans.length || (w.nearest && w.nearest.clearance < 15)); });
+      refBox.hidden = !rows.length;
+      if (!rows.length) return;
+      var dur = run.duration || 1, mine = String(run.entryName).toUpperCase();
+      refBox.appendChild(h('summary', { text: 'Reference positions · ' + rows.length + ' on or near the path' }));
+      rows.forEach(function (w) {
+        var rp = by[w.id], o = SK.refOrigin(rp);
+        var strip = h('div', { class: 'ref-strip' });
+        w.spans.forEach(function (s) {
+          var b = h('span', { class: 'ref-span', title: 'ON from move ' + (s.i0 + 1) + ' to ' + (s.i1 + 1) + ' — click to go there' });
+          b.style.left = (s.t0 / dur * 100) + '%';
+          b.style.width = Math.max(0.8, (s.t1 - s.t0) / dur * 100) + '%';
+          b.addEventListener('click', function () { setPos(s.i0, 'button'); });
+          strip.appendChild(b);
+        });
+        var c = h('span', { class: 'ref-cursor' });
+        strip.appendChild(c);
+        cursors.push(c);
+        var bits = [];
+        if (w.spans.length) bits.push('ON ' + w.spans.length + '×' + (w.deepest ? ', ' + (-w.deepest.clearance).toFixed(1) + '° inside at its tightest' : ''));
+        else bits.push('never ON');
+        var n = w.nearest, close = n && n.clearance < 1;
+        if (n) bits.push('nearest miss ' + n.clearance.toFixed(1) + '° on ' + n.axis + ' at ' + (String(n.prog).toUpperCase() === mine ? '' : n.prog + ' ') + 'line ' + n.line);
+        refBox.appendChild(h('div', { class: 'ref-row' }, [
+          h('span', { class: 'ref-name', text: 'Ref ' + rp.id + ' ' + (rp.comment || '') + (o === 'backup' ? '' : ' *'), title: (rp.signal ? 'DO[' + rp.signal + ']' : 'no DO') + (o === 'backup' ? '' : ' — your numbers, not the robot’s') }),
+          strip,
+          h('span', { class: 'ref-txt ' + (close ? 'sim-problem' : 'muted'), text: bits.join(' · ') })
+        ]));
+      });
+    }
+
+    function paintHints() {
+      hints.innerHTML = '';
+      var u = run && run.unset;
+      if (!u) return;
+      var chips = [];
+      ['DI', 'F', 'GI', 'R'].forEach(function (k) { (u[k] || []).forEach(function (n) { chips.push(k + '[' + n + ']'); }); });
+      if (!chips.length) return;
+      hints.appendChild(h('span', { class: 'muted', text: 'read with no value (taken as ' + (u.R && u.R.length && !(u.DI.length + u.F.length + u.GI.length) ? '0' : 'OFF / 0') + '):' }));
+      chips.slice(0, 14).forEach(function (c) {
+        hints.appendChild(h('button', {
+          class: 'btn subtle chip', type: 'button', text: c, title: 'Add ' + c + '=' + (c.charAt(0) === 'R' || c.slice(0, 2) === 'GI' ? '1' : 'ON') + ' to the run',
+          onclick: function () {
+            sigIn.value = (sigIn.value.trim() + ' ' + c + '=' + (c.charAt(0) === 'R' || c.slice(0, 2) === 'GI' ? '1' : 'ON')).trim();
+            commitSignals();
+          }
+        }));
+      });
+      if (chips.length > 14) hints.appendChild(h('span', { class: 'muted', text: '+' + (chips.length - 14) }));
+    }
+
+    function update() {
+      var t = hooks.getText();
+      run = pathRun(name, t, p);
+      summary.innerHTML = ''; warns.innerHTML = ''; hints.innerHTML = ''; readout.innerHTML = ''; refBox.innerHTML = ''; refBox.hidden = true; cursors = [];
+      slider.disabled = prev.disabled = next.disabled = true;
+      if (run.error) {
+        summary.appendChild(h('span', { class: 'muted', text: run.error + (/model/.test(run.error) ? ' Pick one on the Positions tab.' : '') }));
+        view.hidden = true;
+        hooks.reveal(null, { scroll: false });
+        return;
+      }
+      view.hidden = false;
+      var n = run.moves;
+      summary.appendChild(h('span', { text: n + ' move' + (n === 1 ? '' : 's') + (n ? ' · ' + run.duration.toFixed(1) + ' s' : '') }));
+      summary.appendChild(h('span', { class: 'muted', text: ' · starts at ' + run.start.from + ' · ' + run.model }));
+      if (run.draft) summary.appendChild(h('span', { class: 'badge', text: 'unsaved text', title: 'The run is of what is in the editor, not the saved program' }));
+      var notes = run.notes.concat(run.bad.length ? ['Not understood in "Run with": ' + run.bad.join(' ')] : [], run.warnings);
+      if (notes.length) {
+        warns.appendChild(h('summary', { text: notes.length + ' note' + (notes.length === 1 ? '' : 's') }));
+        notes.slice(0, 40).forEach(function (w) { warns.appendChild(h('div', { class: 'path-warn', text: w })); });
+      }
+      if (!n) {
+        readout.appendChild(h('span', { class: 'muted', text: 'The run made no moves (' + run.steps + ' steps). It branched on cell state — set what it read below, or on the robot it would go the other way.' }));
+        paintHints();
+        view.__rv && view.__rv.redraw();
+        reveal(false);
+        return;
+      }
+      slider.disabled = prev.disabled = next.disabled = false;
+      slider.max = String(n * STEPS);
+      paintHints();
+      paintRefs();
+      setPos(Math.min(pos, n), 'init');
+    }
+
+    function commitSignals() {
+      if (!state.sim) loadSimStore(state.library);
+      var m = state.sim.runSig = state.sim.runSig || {}, v = sigIn.value.trim();
+      if (v) m[name] = v; else delete m[name];
+      saveSimStore();
+      update();
+    }
+
+    slider.addEventListener('input', function () { setPos(+slider.value / STEPS, 'slider'); });
+    prev.addEventListener('click', function () { var f = Math.floor(pos); setPos(pos - f > 0.001 ? f : f - 1, 'button'); });
+    next.addEventListener('click', function () { setPos(Math.floor(pos) + 1, 'button'); });
+    sigIn.addEventListener('change', commitSignals);
+    sigIn.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); commitSignals(); } });
+
+    /* The caret went to a program line: go to the move it makes. A line that
+     * does not move belongs to the move before it. */
+    function followLine(num) {
+      if (!run || run.error || !segCount() || num === null) return;
+      var idx = SK.segmentForLine(run, run.entryName, num, Math.floor(pos));
+      if (idx >= 0 && idx !== Math.floor(pos)) setPos(idx, 'listing');
+    }
+
+    var timer = null;
+    update();
+    return {
+      el: box,
+      followLine: followLine,
+      followRow: function (row) { followLine(SK.lineAtRow(hooks.getText(), row)); },
+      // the text changed: re-run once typing pauses
+      schedule: function () { clearTimeout(timer); timer = setTimeout(function () { if (box.isConnected) update(); }, 450); },
+      update: update
+    };
+  }
+
+  function pathToggle(onToggle) {
+    var b = h('button', {
+      class: 'btn' + (state.pathOpen ? ' primary' : ''), text: 'Path', type: 'button',
+      title: 'Run this program on the robot model and scrub its TCP path against the listing'
+    });
+    b.addEventListener('click', function () {
+      state.pathOpen = !state.pathOpen;
+      savePrefs();
+      b.classList.toggle('primary', state.pathOpen);
+      onToggle(state.pathOpen);
+    });
+    return b;
+  }
+
+  /* The PRs this program moves to, one row per UF/UT pair it uses them under:
+   * [{rep, ri, row, lines}] with only this program's lines. Most programs
+   * teach into PR[n] and have no /POS of their own, so this is what the
+   * Positions tab has to offer for them. */
+  function progPrRows(name) {
+    var out = [], rp = state.prReport;
+    if (!rp) return out;
+    Object.keys(rp).map(Number).sort(function (a, b) { return a - b; }).forEach(function (n) {
+      rp[n].rows.forEach(function (row, ri) {
+        var mine = row.lines.filter(function (l) { return l.prog === name; });
+        if (mine.length) out.push({ rep: rp[n], ri: ri, row: row, lines: mine });
+      });
+    });
+    return out;
+  }
+
+  function prSelected(sel, r) {
+    return !!sel && sel.kind === 'PR' && sel.n === r.rep.n && Math.min(sel.row || 0, r.rep.rows.length - 1) === r.ri;
+  }
+
+  function prSection(pane, p, rows, sel) {
+    var movesToPr = p.parsed.lines.some(function (l) { return l.motion && /\bPR\s*\[/.test(l.text); });
+    if (!rows.length) {
+      if (movesToPr) pane.appendChild(h('p', { class: 'muted', text: 'It moves to position registers. Their reach needs POSREG.VA (a backup folder, or this robot connected) and a robot model.' }));
       return;
     }
+    pane.appendChild(h('h3', { class: 'pos-prhead', text: 'Position registers it moves to' }));
+    var tbl = h('table', { class: 'pos-table' });
+    tbl.appendChild(h('tr', {}, ['PR[n]', 'Name', 'Frames', 'Lines', 'Reach'].map(function (t) { return h('th', { text: t }); })));
+    rows.forEach(function (r) {
+      var d = SK.describePrRow(r.row, r.rep);
+      var tr = h('tr', { class: prSelected(sel, r) ? 'pos-row sel' : 'pos-row', title: 'Show this PR in the view' });
+      tr.addEventListener('click', function () { state.posSel = { kind: 'PR', n: r.rep.n, row: r.ri }; render(); });
+      var lines = r.lines.map(function (l) { return l.line; });
+      tr.appendChild(h('td', { class: 'n', text: 'PR[' + r.rep.n + ']' }));
+      tr.appendChild(h('td', { text: r.rep.comment || '' }));
+      tr.appendChild(h('td', { class: 'n', text: d.pair || (r.rep.rep === 'joint' ? 'joint' : '—') }));
+      tr.appendChild(h('td', { class: 'n', text: lines.slice(0, 8).join(', ') + (lines.length > 8 ? ' +' + (lines.length - 8) : '') }));
+      tr.appendChild(h('td', { class: 'reach' }, [h('span', { class: d.cls ? 'badge ' + d.cls : 'muted', text: d.text || '—', title: d.title })]));
+      tbl.appendChild(tr);
+    });
+    pane.appendChild(h('div', { class: 'table-wrap' }, [tbl]));
+    pane.appendChild(h('p', { class: 'muted', text: 'Each PR is judged from the value saved in POSREG.VA, under the UFRAME/UTOOL the program has selected at the move. Pick another pair on the Registers & I/O tab.' }));
+  }
+
+  function renderPositions(pane) {
+    var p = current();
+    if (!p) {
+      // reference positions belong to the library, not to a program
+      if (!SK) return;
+      pane.appendChild(h('div', { class: 'code-toolbar' }, [h('span', { class: 'title', text: 'Positions' }), h('span', { class: 'muted', text: 'no program selected' })]));
+      pane.appendChild(simBar());
+      var rs = state.posSel && state.posSel.kind === 'REF' && SK.refList(state.sim).some(function (r) { return r.id === state.posSel.id; }) ? state.posSel : null;
+      var rv = selectionView(rs);
+      if (rv) pane.appendChild(rv);
+      refSection(pane, rs);
+      return;
+    }
+    var tally = { warn: 0 };
+    var prRows = SK ? progPrRows(p.parsed.name) : [];
+    p.parsed.positions.forEach(function (pos) {
+      if (pos.groups[0] && SK && SK.describe(SK.verdict(pos.groups[0])).cls === 'warn') tally.warn++;
+    });
+    prRows.forEach(function (r) { if (SK.describePrRow(r.row, r.rep).cls === 'warn') tally.warn++; });
+    pane.appendChild(h('div', { class: 'code-toolbar' }, [
+      h('span', { class: 'title', text: p.parsed.name }),
+      h('span', { class: 'muted', text: [
+        prRows.length ? prRows.length + ' PR use' + (prRows.length === 1 ? '' : 's') : '',
+        p.parsed.positions.length ? p.parsed.positions.length + ' taught P' : ''
+      ].filter(Boolean).join(' · ') || 'no PR moves' }),
+      tally.warn ? h('span', { class: 'badge warn', text: tally.warn + ' the robot cannot take' }) : null
+    ]));
+    pane.appendChild(simBar());
+    var ps = state.posSel, sel = null;
+    if (ps && ps.kind === 'P' && ps.prog === p.parsed.name) sel = ps;
+    else if (ps && ps.kind === 'PR' && prRows.some(function (r) { return prSelected(ps, r); })) sel = ps;
+    else if (ps && ps.kind === 'REF' && SK && SK.refList(state.sim).some(function (r) { return r.id === ps.id; })) sel = ps;
+    // PRs lead: the shop teaches into PR[n], so a P is only drawn when nothing else is there or it was clicked
+    if (!sel && prRows.length) sel = { kind: 'PR', n: prRows[0].rep.n, row: prRows[0].ri };
+    if (!sel && p.parsed.positions.length) sel = { kind: 'P', prog: p.parsed.name, id: p.parsed.positions[0].id };
+    var sv = selectionView(sel);
+    if (sv) pane.appendChild(sv);
+    if (SK) prSection(pane, p, prRows, sel);
+    if (!p.parsed.positions.length) {
+      if (!prRows.length && !p.parsed.lines.some(function (l) { return l.motion && /\bPR\s*\[/.test(l.text); }))
+        pane.appendChild(h('p', { class: 'muted', text: 'No moves to position registers, and no /POS points.' }));
+      if (SK) refSection(pane, sel);
+      return;
+    }
+    pane.appendChild(h('h3', { class: 'pos-prhead', text: 'Taught points (/POS)' }));
     var wrap = h('div', { class: 'table-wrap' });
     var tbl = h('table', { class: 'pos-table' });
     var head = h('tr');
-    ['P[n]', 'Name', 'Grp', 'UF', 'UT', 'Config', 'X / J1', 'Y / J2', 'Z / J3', 'W / J4', 'P / J5', 'R / J6'].forEach(function (t) {
+    ['P[n]', 'Name', 'Grp', 'UF', 'UT', 'Config', 'X / J1', 'Y / J2', 'Z / J3', 'W / J4', 'P / J5', 'R / J6', 'Reach'].forEach(function (t) {
       head.appendChild(h('th', { text: t }));
     });
     tbl.appendChild(head);
     p.parsed.positions.forEach(function (pos) {
       pos.groups.forEach(function (g, gi) {
-        var tr = h('tr');
+        var tr = h('tr', { class: sel && sel.kind === 'P' && sel.id === pos.id ? 'pos-row sel' : 'pos-row', title: 'Show this point in the view' });
+        tr.addEventListener('click', function () { state.posSel = { kind: 'P', prog: p.parsed.name, id: pos.id }; render(); });
         tr.appendChild(h('td', { class: 'n', text: gi === 0 ? 'P[' + pos.id + ']' : '' }));
         tr.appendChild(h('td', { text: gi === 0 ? pos.name : '' }));
         tr.appendChild(h('td', { class: 'n', text: g.group }));
@@ -7429,12 +8189,157 @@
           var c = g.coords[k];
           tr.appendChild(h('td', { class: 'n', text: c ? c.value.toFixed(3) : '—' }));
         });
+        // group 1 is the arm; any other group is a positioner this model does not describe
+        var reach = h('td', { class: 'reach' });
+        if (SK && g.group === 1) {
+          var d = SK.describe(SK.verdict(g));
+          if (d.text) reach.appendChild(h('span', { class: d.cls ? 'badge ' + d.cls : 'muted', text: d.text, title: d.title }));
+        }
+        tr.appendChild(reach);
         tbl.appendChild(tr);
       });
     });
     wrap.appendChild(tbl);
     pane.appendChild(wrap);
-    pane.appendChild(h('p', { class: 'muted', text: 'Cartesian values in mm / deg in the position’s user frame (UF). Joint-format rows show axis angles J1–J6.' }));
+    pane.appendChild(h('p', { class: 'muted', text: 'Cartesian values in mm / deg in the position’s user frame (UF). Joint-format rows show axis angles J1–J6. Reach is the robot model’s answer for the taught configuration and travel limits: a position it cannot reach, or can only reach past a limit, is refused by the controller.' }));
+    if (SK) refSection(pane, sel);
+  }
+
+  /* ---- reference positions (Positions tab) ----
+   * Per library, from the backup's SYSTEM.VA: the window on each axis, whether
+   * the robot's own DO agrees with where the backup's arm stood, which program
+   * lines write the same DO, and what-if edits (kept beside the backup's numbers,
+   * marked as yours, never sent anywhere). */
+  function refSection(pane, sel) {
+    var sim = state.sim, list = SK.refList(sim);
+    pane.appendChild(h('h3', { class: 'pos-prhead', text: 'Reference positions' }));
+    if (kclLibrary()) {
+      var from = state.sim && state.sim.refFrom;
+      pane.appendChild(h('div', { class: 'ref-new' }, [
+        refBtn('Read from robot (KCL)', state.refBusy ? 'Reading…' : null, 'Read every reference position from ' + robotLabel() + ' over KCL (read only)', function () { readRefFromRobot(); }),
+        h('span', { class: 'muted', text: from && from.ip === state.robot.ip ? 'read ' + new Date(from.at).toLocaleString() + ' from this robot' : 'not read from this robot yet' })
+      ]));
+    }
+    if (!list.length) {
+      pane.appendChild(h('p', { class: 'muted', text: 'None read for this library. They come from SYSTEM.VA in a backup folder (the $REFPOS1 block is all that is kept)' + (kclLibrary() ? ', or from this robot over KCL.' : '.') }));
+      return;
+    }
+    var joints = sim && sim.curpos && sim.curpos.joints;
+    var pred = SK.refPredict(list, joints, state.extern && state.extern.io);
+    var byId = {};
+    pred.forEach(function (x) { byId[x.id] = x; });
+    var writers = SK.doWriters(state.programs, state.namesRev);
+    var judged = pred.filter(function (x) { return x.agree !== null; }), bad = judged.filter(function (x) { return !x.agree; });
+    var edited = list.filter(function (r) { return SK.refOrigin(r) !== 'backup'; }).length;
+
+    pane.appendChild(h('p', { class: 'muted', text: list.length + ' position' + (list.length === 1 ? '' : 's') +
+      (joints ? ' · at the backup’s arm pose' + (sim.taken ? ' (' + sim.taken + ')' : '') + ', the DO agrees on ' + (judged.length - bad.length) + ' of ' + judged.length : ' · no CURPOS.DG, so no prediction') +
+      (edited ? ' · ' + edited + ' changed here' : '') }));
+
+    var tbl = h('table', { class: 'pos-table ref-table' });
+    tbl.appendChild(h('tr', {}, ['#', 'Name', 'DO'].concat(['J1', 'J2', 'J3', 'J4', 'J5', 'J6'], ['Now', 'Writes it']).map(function (t) { return h('th', { text: t }); })));
+    list.forEach(function (rp) {
+      var o = SK.refOrigin(rp), x = byId[rp.id], on = sel && sel.kind === 'REF' && sel.id === rp.id;
+      var tr = h('tr', { class: 'pos-row' + (on ? ' sel' : '') + (rp.enabled ? '' : ' ref-off'), title: 'Show this pose in the view and edit its window' });
+      tr.addEventListener('click', function () { state.posSel = { kind: 'REF', id: rp.id }; render(); });
+      tr.appendChild(h('td', { class: 'n', text: rp.id }));
+      tr.appendChild(h('td', {}, [h('span', { text: rp.comment || '' }), o === 'backup' ? null : h('span', { class: 'badge', text: o === 'typed' ? 'made up' : 'edited', title: 'These numbers are yours, not the robot’s — nothing here is sent to a robot' })]));
+      tr.appendChild(h('td', { class: 'n', text: rp.signal ? 'DO[' + rp.signal + ']' : (rp.signalType && rp.signalType !== 2 ? 'port type ' + rp.signalType : '—') }));
+      rp.axes.forEach(function (a, i) {
+        var base = rp.original ? rp.original.axes[i] : a;
+        var changed = Math.abs(a.value - base.value) > 1e-9 || a.tol !== base.tol || a.enabled !== base.enabled;
+        tr.appendChild(h('td', { class: 'n' + (changed ? ' ref-edit' : '') }, [document.createTextNode(a.enabled ? fmtDeg(a.value) + ' ±' + fmtDeg(a.tol) : 'not checked')]));
+      });
+      var now = h('td', { class: 'reach' });
+      if (x && !x.inert) {
+        var txt = x.on ? 'ON' : 'off';
+        if (x.agree === false) now.appendChild(h('span', { class: 'badge warn', text: 'predicts ' + txt + ', robot ' + (x.real ? 'ON' : 'OFF'), title: 'At the backup’s CURPOS.DG pose the DO in IOSTATE.DG says otherwise' + (o !== 'backup' ? ' (this window is edited)' : '') }));
+        else now.appendChild(h('span', { class: x.on ? 'badge ok' : 'muted', text: txt + (x.agree ? ' ✓' : ''), title: (x.on ? 'inside the window by ' + (-x.clearance).toFixed(1) + '°' : 'outside by ' + x.clearance.toFixed(1) + '° on ' + x.worst) + (x.agree ? ' · the robot’s DO agrees' : '') }));
+      }
+      tr.appendChild(now);
+      var wr = rp.signal ? (writers[rp.signal] || []) : [];
+      tr.appendChild(h('td', { class: 'n' }, [wr.length ? h('span', { class: 'badge warn', text: wr.length, title: 'Program lines that write DO[' + rp.signal + '], which the controller also drives from the arm position:\n' + wr.slice(0, 12).map(function (w) { return w.prog + ':' + w.line; }).join('\n') }) : null]));
+      tbl.appendChild(tr);
+    });
+    pane.appendChild(h('div', { class: 'table-wrap' }, [tbl]));
+
+    var chosen = sel && sel.kind === 'REF' ? list.filter(function (r) { return r.id === sel.id; })[0] : null;
+    if (chosen) pane.appendChild(refEditor(chosen, byId[chosen.id], writers));
+
+    var tol = h('input', { type: 'number', min: '0', step: 'any', placeholder: 'tol °', class: 'ref-num', 'aria-label': 'Tolerance in degrees for a new position' });
+    var make = h('button', { class: 'btn subtle', type: 'button', text: 'Make one from the backup’s arm pose',
+      title: 'A what-if position at CURPOS.DG’s joint angles with this tolerance on every axis — yours, never sent to the robot',
+      onclick: function () { teachRef(parseFloat(tol.value)); } });
+    make.disabled = !joints;
+    pane.appendChild(h('div', { class: 'ref-new' }, [make, tol]));
+    pane.appendChild(h('p', { class: 'muted', text: 'The controller turns the DO ON while every checked axis is within its tolerance of the pose (a joint-space test on pendant angles). Changes here are what-ifs: they colour the Path panel and a run reads them, and they stay in this browser.' }));
+  }
+
+  function fmtDeg(v) { return String(Math.round(v * 1000) / 1000); }
+
+  /* A button whose busy state is a property, not an attribute (h() writes strings). */
+  function refBtn(text, busyText, title, onclick) {
+    var b = h('button', { class: 'btn subtle', type: 'button', text: busyText || text, title: title, onclick: onclick });
+    b.disabled = !!(busyText || state.refBusy);
+    return b;
+  }
+
+  /* h() writes every attribute as a string, so checked: null would read as checked. */
+  function checkbox(on, label, onchange) {
+    var c = h('input', { type: 'checkbox', 'aria-label': label });
+    c.checked = !!on;
+    c.addEventListener('change', function () { onchange(c.checked); });
+    return c;
+  }
+
+  /* The selected position: its numbers as inputs (changes are yours, and the row
+   * says so), how far each axis is from the backup's pose, and who writes its DO. */
+  function refEditor(rp, x, writers) {
+    var box = h('div', { class: 'ref-editor' });
+    var o = SK.refOrigin(rp);
+    var num = function (val, onset, label) {
+      var i = h('input', { type: 'number', step: 'any', class: 'ref-num', value: String(fmtDeg(val)), 'aria-label': label });
+      i.addEventListener('change', function () { var v = parseFloat(i.value); if (isFinite(v)) onset(v); else render(); });
+      return i;
+    };
+    box.appendChild(h('div', { class: 'ref-head' }, [
+      h('span', { class: 'mono', text: 'Ref ' + rp.id + ' ' + (rp.comment || '') }),
+      h('label', {}, [checkbox(rp.enabled, 'Enabled', function (v) { patchRef(rp, { key: 'enabled', v: v }); }), document.createTextNode(' enabled')]),
+      h('label', {}, [document.createTextNode('DO '), num(rp.signal || 0, function (v) { patchRef(rp, { key: 'signal', v: Math.max(0, Math.trunc(v)) }); }, 'DO number')]),
+      o === 'backup' ? h('span', { class: 'muted', text: 'the backup’s numbers' }) : h('span', { class: 'badge', text: o === 'typed' ? 'made up here' : 'edited here' }),
+      o === 'backup' ? null : h('button', { class: 'btn subtle', type: 'button', text: o === 'typed' ? 'Remove' : 'Put the numbers back', onclick: function () { resetRef(rp); } }),
+      canWriteRef(rp) ? refBtn('Send to robot…', null, 'Write this position\u2019s window to ' + robotLabel() + ' over KCL — asks first, sent once, before-values saved', function () { writeRef(rp); }) : null
+    ]));
+    var grid = h('div', { class: 'ref-grid' });
+    grid.appendChild(h('span', { class: 'muted', text: '' }));
+    ['J1', 'J2', 'J3', 'J4', 'J5', 'J6'].forEach(function (t) { grid.appendChild(h('span', { class: 'muted n', text: t })); });
+    grid.appendChild(h('span', { class: 'muted', text: 'angle' }));
+    rp.axes.forEach(function (a, i) { grid.appendChild(num(a.value, function (v) { patchRef(rp, { axis: i, field: 'value', v: v }); }, 'J' + (i + 1) + ' angle')); });
+    grid.appendChild(h('span', { class: 'muted', text: '± window' }));
+    rp.axes.forEach(function (a, i) { grid.appendChild(num(a.tol === null ? 0 : a.tol, function (v) { patchRef(rp, { axis: i, field: 'tol', v: Math.abs(v) }); }, 'J' + (i + 1) + ' tolerance')); });
+    grid.appendChild(h('span', { class: 'muted', text: 'checked', title: 'The controller has no per-axis switch (a wide window is how it skips an axis); unticking is a what-if' }));
+    rp.axes.forEach(function (a, i) { grid.appendChild(checkbox(a.enabled, 'Check J' + (i + 1), function (v) { patchRef(rp, { axis: i, field: 'enabled', v: v }); })); });
+    if (x && x.rp) {
+      var ev = null;
+      try { ev = window.FanucSim.evalRefPos(rp, state.sim.curpos.joints); } catch (e) { ev = null; }
+      if (ev && !ev.inert) {
+        grid.appendChild(h('span', { class: 'muted', text: 'backup pose' }));
+        ev.axes.forEach(function (a) {
+          grid.appendChild(h('span', { class: 'n mono' + (a.enabled && a.over > 0 ? ' ref-over' : ''), title: a.enabled ? (a.over > 0 ? 'outside its window by ' + a.over.toFixed(2) + '°' : 'inside by ' + (-a.over).toFixed(2) + '°') : 'not checked', text: (a.dev >= 0 ? '+' : '') + a.dev.toFixed(1) }));
+        });
+      }
+    }
+    box.appendChild(grid);
+    var wr = rp.signal ? (writers[rp.signal] || []) : [];
+    if (wr.length) {
+      var wl = h('div', { class: 'ref-writers' }, [h('span', { class: 'sim-problem', text: wr.length + ' program line' + (wr.length === 1 ? '' : 's') + ' also write DO[' + rp.signal + '] — the controller drives it from the arm position, so the geometry wins whenever the arm moves:' })]);
+      wr.slice(0, 10).forEach(function (w) {
+        wl.appendChild(h('button', { class: 'btn subtle chip', type: 'button', text: w.prog + ':' + w.line, title: w.raw, onclick: function () { gotoLine(w.prog, w.line); } }));
+      });
+      if (wr.length > 10) wl.appendChild(h('span', { class: 'muted', text: '+' + (wr.length - 10) }));
+      box.appendChild(wl);
+    }
+    return box;
   }
 
   /* ---- cross-reference tab ---- */
@@ -8884,12 +9789,18 @@
     var t0 = Date.now();
     Promise.all([
       liveFile(ip, 'PRGSTATE.DG'),
-      liveFile(ip, 'ERRALL.LS').catch(function (e) { return { error: e.message }; })
+      liveFile(ip, 'ERRALL.LS').catch(function (e) { return { error: e.message }; }),
+      // where the arm is, for the wireframe; its absence costs the Live tab nothing else
+      SK ? liveFile(ip, 'CURPOS.DG').catch(function (e) { return { error: e.message }; }) : Promise.resolve(null),
+      // and which DOs it drives, to set beside what the reference positions predict (only when they are known)
+      SK && state.sim && state.sim.lib === ip && state.sim.refpos && state.sim.refpos.length ? liveFile(ip, 'IOSTATE.DG').catch(function (e) { return { error: e.message }; }) : Promise.resolve(null)
     ]).then(function (r) {
       if (ip !== state.robot.ip) return;
       var ps = VA.parsePrgState(r[0].content);
       L.data = { ip: ip, at: Date.now(), ms: Date.now() - t0, via: r[0].via, ps: ps,
-        errs: r[1].error ? { error: r[1].error } : VA.parseErrall(r[1].content) };
+        errs: r[1].error ? { error: r[1].error } : VA.parseErrall(r[1].content),
+        cur: !r[2] ? null : r[2].error ? { error: r[2].error } : (SK.parseCurpos(r[2].content) || { error: 'CURPOS.DG did not parse' }),
+        io: !r[3] ? null : r[3].error ? { error: r[3].error } : VA.parseIOState(r[3].content) };
       var want = {};
       ps.tasks.forEach(function (t) {
         var at = VA.taskPosition(t);
@@ -8987,6 +9898,8 @@
       meta.appendChild(h('span', { class: 'badge warn', text: 'robot clock not set', title: 'The controller clock reads ' + hd.date + ', so alarm times are not real dates' }));
     }
     body.appendChild(meta);
+    var pose = livePose(d);
+    if (pose) body.appendChild(pose);
 
     // ---- active alarms ----
     var errs = Array.isArray(d.errs) ? d.errs : null;
@@ -9364,6 +10277,10 @@
       drawRaw();
       return;
     }
+    if (seg === 'pr' && state.posSel && state.posSel.kind === 'PR') {
+      var psv = selectionView(state.posSel, function () { state.posSel = null; render(); });
+      if (psv) pane.appendChild(psv);
+    }
     var wrap = h('div');
     pane.appendChild(wrap);
 
@@ -9390,6 +10307,7 @@
         h('th', { class: 'val', text: seg === 'io' || seg === 'f' ? 'State' : d.live ? 'Live value' : 'Value' }),
         seg === 'pr' ? h('th', { text: 'Type' }) : null,
         h('th', { text: 'Name' }),
+        seg === 'pr' && state.prReport ? h('th', { text: 'Reach' }) : null,
         compact ? null : h('th', { text: 'Used at' })
       ]));
       hits.slice(0, DATA_CAP).forEach(function (r) {
@@ -9425,6 +10343,7 @@
             : h('td', { class: 'n val' }, [valueSpan(r)]),
           seg === 'pr' ? h('td', { class: 'n', text: r.note }) : null,
           commentCell(r.type, r.index, r.comment, r.apply),
+          seg === 'pr' && state.prReport ? prReachCell(r, draw) : null,
           compact ? null : used
         ]));
       });
@@ -9449,6 +10368,57 @@
     }
     fIn.addEventListener('input', draw);
     draw();
+  }
+
+  /* A PR's reach verdict, one line per UF/UT its moves use, with the way to
+   * try another pair. Values are the ones saved in POSREG.VA. */
+  function prReachCell(r, redraw) {
+    var td = h('td', { class: 'reach' });
+    var rep = r.row.group === 1 ? state.prReport[r.index] : null;
+    if (!rep) return td;
+    if (rep.kind === 'offset') {
+      td.appendChild(h('span', { class: 'muted', text: 'offset', title: 'Only used as an offset (Offset,PR[n] / OFFSET CONDITION / a frame): a delta, not a place, so there is nothing to reach.' }));
+      return td;
+    }
+    rep.rows.forEach(function (row, ri) {
+      var d = SK.describePrRow(row, rep);
+      var line = h('div', { class: 'reach-row', title: d.title });
+      var on = state.posSel && state.posSel.kind === 'PR' && state.posSel.n === rep.n && Math.min(state.posSel.row || 0, rep.rows.length - 1) === ri;
+      line.appendChild(h('button', { class: 'btn subtle view-btn' + (on ? ' on' : ''), text: '◎', title: 'Show this PR' + (d.pair ? ' in ' + d.pair : '') + ' in the wireframe',
+        onclick: function () { state.posSel = { kind: 'PR', n: rep.n, row: ri }; render(); } }));
+      if (d.pair) line.appendChild(h('span', { class: 'muted', text: d.pair + ' ' }));
+      line.appendChild(h('span', { class: d.cls ? 'badge ' + d.cls : 'muted', text: d.text || '—' }));
+      td.appendChild(line);
+    });
+    if (rep.rep === 'cartesian') {
+      var pick = (state.sim && state.sim.prFrames && state.sim.prFrames[r.index]) || null;
+      var fr = (state.sim && state.sim.frames) || {};
+      var count = function (t, dflt) { var m = Math.max.apply(null, Object.keys(t || {}).map(Number).concat([dflt])); return m; };
+      var open = !!state.prPickOpen[r.index] || !!pick;
+      if (!open) {
+        td.appendChild(h('button', { class: 'btn subtle', text: 'UF/UT', title: 'Judge this PR in a UFRAME/UTOOL pair of your choosing instead of the ones its moves select',
+          onclick: function () { state.prPickOpen[r.index] = true; redraw(); } }));
+        return td;
+      }
+      var draft = { uf: pick ? pick.uf : null, ut: pick ? pick.ut : null };
+      var mk = function (label, max, key) {
+        var sel = h('select', { 'aria-label': label, title: label });
+        sel.appendChild(h('option', { value: '', text: label + ' auto' }));
+        for (var i = 0; i <= max; i++) sel.appendChild(h('option', { value: String(i), text: label + ' ' + i }));
+        sel.value = draft[key] === null ? '' : String(draft[key]);
+        sel.addEventListener('change', function () {
+          draft[key] = sel.value === '' ? null : +sel.value;
+          if (draft.uf === null && draft.ut === null) setPrFrame(r.index, null, null);
+          else if (draft.uf !== null && draft.ut !== null) setPrFrame(r.index, draft.uf, draft.ut);
+        });
+        return sel;
+      };
+      td.appendChild(h('div', { class: 'reach-pick' }, [
+        mk('UF', Math.max(count(fr.uframe, 9), 9), 'uf'), mk('UT', Math.max(count(fr.utool, 10), 10), 'ut'),
+        h('span', { class: 'muted', text: 'pick both; auto = the moves\u2019 own' })
+      ]));
+    }
+    return td;
   }
 
   function dataEmptyText(seg, d) {

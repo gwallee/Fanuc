@@ -1,0 +1,603 @@
+#!/usr/bin/env node
+/* Tests for the SimBot port: the generated js/sim/ files, js/simkit.js, and
+ * (as slices land) the path, reference-position and KCL pieces.
+ * Run: node test/sim-tests.js
+ */
+'use strict';
+const fs = require('fs');
+const path = require('path');
+const { execFileSync } = require('child_process');
+
+const P = require('../js/parser.js');
+const SimKit = require('../js/simkit.js');
+const Sim = require('../js/sim/motion.js');
+
+let failures = 0;
+function check(cond, msg) {
+  if (cond) console.log('  ok  ' + msg);
+  else { failures++; console.error('FAIL  ' + msg); }
+}
+
+const root = path.join(__dirname, '..');
+const td = path.join(root, 'testdata');
+const read = (f) => fs.readFileSync(path.join(td, f), 'utf8');
+
+console.log('\n-- generated files --');
+const simDir = path.join(root, 'js', 'sim');
+const gen = fs.readdirSync(simDir).filter((f) => /\.js$/.test(f));
+check(gen.length >= 9, 'js/sim holds the generated modules (' + gen.join(', ') + ')');
+check(gen.every((f) => /^\/\* GENERATED from SimBot \S+ by tools\/sync-simbot\.js — edit in SimBot\./.test(fs.readFileSync(path.join(simDir, f), 'utf8'))),
+  'every generated file carries the GENERATED header');
+check(!/"visuals"|"mesh"|C:\/Users|C:\\\\Users/.test(fs.readFileSync(path.join(simDir, 'library.js'), 'utf8')),
+  'the robot library has no mesh references and no local paths');
+const lib = Sim.ROBOT_LIBRARY;
+check(lib && Object.keys(lib.models).length >= 30, 'robot library has ' + (lib && Object.keys(lib.models).length) + ' models');
+const simbot = path.resolve(root, '..', 'SimBot');
+if (fs.existsSync(path.join(simbot, 'src', 'kinematics.js'))) {
+  let ok = true, why = '';
+  try { execFileSync(process.execPath, [path.join(root, 'tools', 'sync-simbot.js'), simbot, '--check'], { stdio: 'pipe' }); }
+  catch (e) { ok = false; why = String(e.stderr || e.message).split('\n')[0]; }
+  check(ok, 'js/sim matches the SimBot checkout' + (why ? ' (' + why + ')' : ''));
+} else console.log('  --  no SimBot checkout beside this one; skipped the sync check');
+
+console.log('\n-- robot from a backup --');
+const bundle = SimKit.bundleFromTexts({ symotn: read('symotn.va'), frame: read('frame.dg'), curpos: read('curpos.dg') }, 'testdata');
+check(bundle && bundle.spec && bundle.spec.robot === 'R-1000iA/80F', 'SYMOTN.VA names the robot (' + (bundle && bundle.spec && bundle.spec.robot) + ')');
+check(bundle.frames.utool[1] && bundle.frames.utool[1].x === -275 && bundle.frames.uframe[3].y === -1274.4, 'FRAME.DG tool 1 and user frame 3 read');
+const sim = Object.assign({ lib: 'backup:testdata', rev: 1 }, bundle);
+let st = SimKit.use(sim);
+check(st.key === 'R-1000iA/80F' && st.from === 'backup' && st.limitsFrom === 'controller', 'model picked from SYMOTN.VA with the controller\'s limits');
+check(Sim.LIMITS[1][0] === -90 && Sim.LIMITS[1][1] === 155, 'J2 travel is the controller\'s (-90..155)');
+check(SimKit.use(sim) === st, 'use() is a no-op when nothing changed');
+// forward kinematics against the recorded CURPOS.DG: tool 1, user frame 3
+const cp = bundle.curpos;
+const toolPose = Sim.wprToPose(bundle.frames.utool[cp.utool]);
+const w = Sim.poseToWpr(Sim.fk(cp.joints, toolPose));
+check(Math.abs(w.x - cp.world.x) < 0.1 && Math.abs(w.y - cp.world.y) < 0.1 && Math.abs(w.z - cp.world.z) < 0.1,
+  'FK of CURPOS joints lands on the recorded world position (' + w.x.toFixed(2) + ', ' + w.y.toFixed(2) + ', ' + w.z.toFixed(2) + ')');
+check(Sim.formatConfig(Sim.configOf(cp.joints, toolPose)) === 'F U T, 0, 0, 0', 'CURPOS configuration reads F U T, 0, 0, 0');
+
+console.log('\n-- taught points on the real cell --');
+// Every point a real robot was taught can be reached by that robot. A verdict
+// of limit / unreach here is a bug in the maths, not in the program.
+let n = 0, bad = [], unknown = 0;
+for (const f of fs.readdirSync(td).filter((x) => /\.ls$/i.test(x))) {
+  const parsed = P.parseLS(read(f), f);
+  if (!/^\/PROG\b/m.test(parsed.source)) continue;
+  parsed.positions.forEach((pos) => {
+    const g = pos.groups[0];
+    if (!g) return;
+    const v = SimKit.verdict(g, sim, st);
+    n++;
+    if (v.status === 'unknown') unknown++;
+    else if (v.status !== 'ok') bad.push(parsed.name + ' P[' + pos.id + '] ' + v.status + ' ' + (v.note || JSON.stringify(v.over)));
+  });
+}
+check(n >= 5, n + ' taught points judged');
+check(bad.length === 0, 'none of them is reported unreachable or past a limit' + (bad.length ? ': ' + bad.slice(0, 5).join('; ') : ''));
+check(unknown === 0, 'every point\'s frames are known from FRAME.DG (' + unknown + ' unknown)');
+
+// Backups of other cells, when this checkout has them (backups/ is not in git).
+const bk = path.join(root, 'backups');
+if (fs.existsSync(bk)) {
+  let judged = 0; const wrong = []; let r = 100;
+  fs.readdirSync(bk).forEach((d) => {
+    const dir = path.join(bk, d);
+    if (!fs.statSync(dir).isDirectory()) return;
+    const names = fs.readdirSync(dir), pick = (k) => names.find((x) => x.toLowerCase() === k);
+    if (!pick('symotn.va')) return;
+    const txt = (k) => (pick(k) ? fs.readFileSync(path.join(dir, pick(k)), 'utf8') : null);
+    const b = SimKit.bundleFromTexts({ symotn: txt('symotn.va'), frame: txt('frame.dg'), curpos: txt('curpos.dg') });
+    const s2 = Object.assign({ rev: r++ }, b), st5 = SimKit.use(s2);
+    if (!st5.key) return;
+    names.filter((x) => /\.ls$/i.test(x)).forEach((x) => {
+      const src = fs.readFileSync(path.join(dir, x), 'utf8');
+      if (!/^\/PROG\b/m.test(src)) return;
+      const pp = P.parseLS(src, x);
+      pp.positions.forEach((pos) => {
+        const v = SimKit.verdict(pos.groups[0], s2, st5);
+        if (v.status === 'ok') judged++;
+        else if (v.status !== 'unknown') wrong.push(d + '/' + pp.name + ' P[' + pos.id + '] ' + v.status);
+      });
+    });
+  });
+  check(wrong.length === 0, 'taught points in the other backups here (' + judged + ' judged) are all reachable' + (wrong.length ? ': ' + wrong.slice(0, 4).join('; ') : ''));
+}
+SimKit.use(sim);
+
+console.log('\n-- round trip: joints -> Cartesian in a user frame -> verdict --');
+{
+  let seed = 12345;
+  const rnd = () => { seed = (seed * 1664525 + 1013904223) % 4294967296; return seed / 4294967296; };
+  const L = Sim.LIMITS, uf = bundle.frames.uframe[3], ut = bundle.frames.utool[1];
+  const toolPose = Sim.wprToPose(ut), ufPose = Sim.wprToPose(uf);
+  let ok = 0; const miss = [];
+  for (let i = 0; i < 400; i++) {
+    const j = L.map((l, k) => {
+      let lo = l[0], hi = l[1];
+      if (k === 3 || k === 5) { lo = Math.max(lo, -359); hi = Math.min(hi, 359); }
+      return lo + (hi - lo) * rnd();
+    });
+    if (Math.abs(j[4]) < 5) continue;                       // J5 near 0: J4 and J6 are not separable
+    const world = Sim.fk(j, toolPose);
+    const wpr = Sim.poseToWpr(Sim.mul(Sim.invert(ufPose), world));
+    const cfg = Sim.formatConfig(Sim.configOf(j, toolPose));
+    const v = SimKit.verdict({ rep: 'cartesian', uf: 3, ut: 1, config: cfg, coords: { X: { value: wpr.x }, Y: { value: wpr.y }, Z: { value: wpr.z }, W: { value: wpr.w }, P: { value: wpr.p }, R: { value: wpr.r } } }, sim, st);
+    if (v.status === 'ok' && v.joints.every((x, k) => Math.abs(x - j[k]) < 0.01)) ok++;
+    else if (miss.length < 3) miss.push(j.map((x) => x.toFixed(1)).join(',') + ' ' + cfg + ' -> ' + v.status + (v.joints ? ' ' + v.joints.map((x) => x.toFixed(1)).join(',') : ''));
+  }
+  check(ok > 300 && miss.length === 0, ok + ' random poses solve back to their own joints' + (miss.length ? '; e.g. ' + miss.join(' | ') : ''));
+}
+
+console.log('\n-- verdicts on made-up points --');
+const g = (o) => Object.assign({ rep: 'cartesian', uf: 0, ut: 0, config: null, coords: {} }, o);
+const cart = (x, y, z, w, p, r) => ({ X: { value: x }, Y: { value: y }, Z: { value: z }, W: { value: w }, P: { value: p }, R: { value: r } });
+const far = SimKit.verdict(g({ coords: cart(5000, 0, 0, 0, 0, 0) }), sim, st);
+check(far.status === 'unreach', 'a point 5 m out is unreachable (' + far.status + ')');
+// the R-1000iA's J2 stops at -90: joint form past it
+const jnt = (j) => g({ rep: 'joint', coords: { J1: { value: j[0] }, J2: { value: j[1] }, J3: { value: j[2] }, J4: { value: j[3] }, J5: { value: j[4] }, J6: { value: j[5] } } });
+const lim = SimKit.verdict(jnt([0, -95, 0, 0, 0, 0]), sim, st);
+check(lim.status === 'limit' && lim.over.length === 1 && lim.over[0].axis === 1 && Math.abs(lim.over[0].by - 5) < 1e-9, 'J2 at -95 is 5 deg past its limit');
+check(SimKit.verdict(jnt([0, -45, 30, 0, -30, 0]), sim, st).status === 'ok', 'a home pose is fine');
+// a Cartesian point taken from FK, in the configuration FK is in: ok; the other wrist: still reachable
+const j0 = [20, -30, 20, 10, 40, 5];
+const wp = Sim.poseToWpr(Sim.fk(j0, null));
+const fromFk = g({ coords: cart(wp.x, wp.y, wp.z, wp.w, wp.p, wp.r), config: Sim.formatConfig(Sim.configOf(j0, null)) });
+const vFk = SimKit.verdict(fromFk, sim, st);
+check(vFk.status === 'ok' && vFk.joints.every((v, i) => Math.abs(v - j0[i]) < 1e-3), 'FK pose with its own configuration solves back to the same joints');
+// ask for a configuration the pose does not have a solution in within limits: flip J2 sign convention is covered above;
+// here the opposite elbow of a pose that only the first elbow reaches
+const elbow = SimKit.verdict(g({ coords: cart(wp.x, wp.y, wp.z, wp.w, wp.p, wp.r), config: Sim.formatConfig(Object.assign({}, Sim.configOf(j0, null), { elbowDown: true })) }), sim, st);
+check(elbow.status === 'ok' || elbow.status === 'limit' || elbow.status === 'config', 'the other elbow gets a verdict (' + elbow.status + ')');
+// no frames loaded: only UF0/UT0 can be judged
+const bare = Object.assign({}, sim, { frames: null, rev: 2 });
+const st2 = SimKit.use(bare);
+check(SimKit.verdict(g({ uf: 2, ut: 1, coords: cart(1000, 0, 0, 0, 0, 0) }), bare, st2).status === 'unknown', 'UF2/UT1 with no FRAME.DG is not judged');
+check(SimKit.verdict(g({ coords: cart(5000, 0, 0, 0, 0, 0) }), bare, st2).status === 'unreach', 'UF0/UT0 still is');
+// no backup at all: a hand-picked model
+const hand = { lib: 'x', manual: 'LR Mate 200iD', rev: 3 };
+const st3 = SimKit.use(hand);
+check(st3.key === 'LR Mate 200iD' && st3.from === 'manual' && st3.limitsFrom === 'model', 'a hand-picked model works with no backup');
+check(SimKit.verdict(g({ coords: cart(1500, 0, 0, 0, 0, 0) }), hand, st3).status === 'unreach', 'a 1.5 m point is out of reach of an LR Mate 200iD');
+const st4 = SimKit.use(null);
+check(st4.key === null && SimKit.verdict(g({ coords: cart(1, 1, 1, 0, 0, 0) }), null, st4).status === 'nomodel', 'no model, no verdict');
+
+console.log('\n-- program checks --');
+SimKit.use(sim);
+const okPose = Sim.poseToWpr(Sim.fk([0, -20, 10, 0, 40, 0], null));
+const okCfg = Sim.formatConfig(Sim.configOf([0, -20, 10, 0, 40, 0], null));
+const f3 = (v) => v.toFixed(3);
+const src = '/PROG  PT\n/ATTR\n/MN\n   1:J P[1] 100% FINE ;\n   2:L P[2] 500mm/sec FINE ;\n   3:J P[3] 100% FINE ;\n/POS\n' +
+  'P[1]{\n   GP1:\n\tUF : 0, UT : 0,\t\tCONFIG : \'' + okCfg + '\',\n\tX = ' + f3(okPose.x) + '  mm,\tY = ' + f3(okPose.y) + '  mm,\tZ = ' + f3(okPose.z) + '  mm,\n\tW = ' + f3(okPose.w) + ' deg,\tP = ' + f3(okPose.p) + ' deg,\tR = ' + f3(okPose.r) + ' deg\n};\n' +
+  'P[2]{\n   GP1:\n\tUF : 0, UT : 0,\t\tCONFIG : \'N U T, 0, 0, 0\',\n\tX =  5000.000  mm,\tY =     0.000  mm,\tZ =     0.000  mm,\n\tW =     0.000 deg,\tP =     0.000 deg,\tR =     0.000 deg\n};\n' +
+  'P[3]{\n   GP1:\n\tUF : 0, UT : 0,\n\tJ1 =     0.000 deg,\tJ2 =   -95.000 deg,\tJ3 =     0.000 deg,\n\tJ4 =     0.000 deg,\tJ5 =     0.000 deg,\tJ6 =     0.000 deg\n};\n' +
+  'P[4]{\n   GP1:\n\tUF : 0, UT : 0,\t\tCONFIG : \'N U T, 0, 0, 0\',\n\tX =  9999.000  mm,\tY =     0.000  mm,\tZ =     0.000  mm,\n\tW =     0.000 deg,\tP =     0.000 deg,\tR =     0.000 deg\n};\n/END\n';
+const parsed = P.parseLS(src, 'PT.LS');
+const found = SimKit.pointFindings({ PT: { parsed } });
+check(found.length === 2, 'two findings: one unreachable, one past a limit; the point nothing moves to is left alone (got ' + found.length + ')');
+check(found.some((f) => f.rule === 'point-unreachable' && f.refs[0].line === 2), 'unreachable P[2] is reported at its motion line');
+check(found.some((f) => f.rule === 'point-limit' && f.refs[0].line === 3 && /J2/.test(f.message)), 'P[3] is reported as past the J2 limit');
+SimKit.use(null);
+check(SimKit.pointFindings({ PT: { parsed } }).length === 0, 'no model, no findings');
+
+console.log('\n-- position registers --');
+{
+  const VA = require('../js/vaparse.js');
+  const zero = { x: 0, y: 0, z: 0, w: 0, p: 0, r: 0 };
+  const simPr = { rev: 20, spec: bundle.spec, frames: { utool: { 0: zero, 1: zero }, uframe: { 0: zero, 1: zero, 2: { x: 5000, y: 0, z: 0, w: 0, p: 0, r: 0 } } }, prFrames: {} };
+  const stPr = SimKit.use(simPr);
+  const mk = (name, body) => ({ parsed: P.parseLS('/PROG  ' + name + '\n/ATTR\n/MN\n' + body.join('\n') + '\n/POS\n/END\n', name + '.LS') });
+  const j0 = [0, -20, 10, 0, 40, 0];
+  const wp = Sim.poseToWpr(Sim.fk(j0, null)), cfgText = Sim.formatConfig(Sim.configOf(j0, null));
+  const cart = { X: wp.x, Y: wp.y, Z: wp.z, W: wp.w, P: wp.p, R: wp.r };
+  const joint = (a) => ({ J1: a[0], J2: a[1], J3: a[2], J4: a[3], J5: a[4], J6: a[5] });
+  const pr = (n, rep, coords, cfg) => ({ group: 1, index: n, comment: 'pr' + n, rep, config: cfg || null, coords });
+  const posregs = [
+    pr(1, 'joint', joint([0, -45, 30, 0, -30, 0])),          // fine
+    pr(2, 'cartesian', cart, cfgText),                         // reachable in UF1, 5 m out in UF2
+    pr(3, 'cartesian', cart, cfgText),                         // only ever an offset
+    pr(4, 'joint', joint([0, -95, 0, 0, 0, 0])),               // past J2, but the program computes it
+    pr(5, 'cartesian', cart, cfgText),                         // OFFSET CONDITION only
+    pr(6, 'joint', joint([0, -95, 0, 0, 0, 0])),               // past J2 and used as saved
+    pr(7, 'cartesian', cart, cfgText),                         // no use site
+    pr(8, 'cartesian', cart, cfgText),                         // frame chosen from a register
+    pr(9, 'cartesian', cart, cfgText),                         // target AND offset
+    pr(10, 'cartesian', cart, cfgText),                        // inherits its frames from the caller
+    pr(11, 'cartesian', cart, cfgText),                        // frames never chosen
+    { group: 1, index: 12, comment: '', rep: 'uninitialized', config: null, coords: {} }
+  ];
+  const programs = {
+    A: mk('A', [
+      '   1:  UFRAME_NUM=1 ;', '   2:  UTOOL_NUM=1 ;', '   3:J PR[1] 100% FINE    ;',
+      '   4:L PR[2] 500mm/sec FINE Offset,PR[3]    ;', '   5:  UFRAME_NUM=2 ;', '   6:L PR[2] 500mm/sec FINE    ;',
+      '   7:J PR[R[1]] 100% FINE    ;', '   8:  PR[4]=PR[1]+PR[3] ;', '   9:J PR[4] 100% FINE    ;',
+      '  10:  OFFSET CONDITION PR[5] ;', '  11:J PR[6] 100% FINE    ;',
+      '  12:L PR[9] 500mm/sec FINE    ;', '  13:L PR[2] 500mm/sec FINE Offset,PR[9]    ;',
+      '  14:  UFRAME_NUM=1 ;', '  15:  CALL SUB ;',
+      '  16:  UFRAME_NUM=R[3] ;', '  17:J PR[8] 100% FINE    ;'
+    ]),
+    SUB: mk('SUB', ['   1:J PR[10] 100% FINE    ;']),
+    LONELY: mk('LONELY', ['   1:J PR[11] 100% FINE    ;'])
+  };
+  const rep = SimKit.prReport(programs, posregs, simPr);
+  const row = (n, i) => rep[n].rows[i || 0];
+  check(row(1).v.status === 'ok' && row(1).uf === null, 'a joint PR is judged with no frames');
+  check(rep[2].rows.length === 2 && row(2, 0).uf === 1 && row(2, 0).ut === 1 && row(2, 0).v.status === 'ok' && row(2, 1).uf === 2 && row(2, 1).v.status === 'unreach',
+    'one PR under two frame pairs gets a verdict per pair (UF1/UT1 ok, UF2/UT1 out of reach)');
+  check(row(2, 0).lines.map((l) => l.line).join() === '4' && row(2, 1).lines.map((l) => l.line).join() === '6,13', 'each pair lists the lines that use it');
+  check(rep[3].kind === 'offset' && rep[3].rows.length === 0, 'a PR used only as Offset,PR[n] is skipped');
+  check(rep[5].kind === 'offset', 'a PR used only in OFFSET CONDITION is skipped');
+  check(rep[9].kind === 'judged' && rep[9].rows.length === 1 && row(9).uf === 2 && row(9).v.status === 'unreach', 'a PR used as target and offset is judged for its target');
+  check(rep[4].computed.length === 1 && rep[4].computed[0].line === 8 && row(4).v.status === 'limit', 'a PR the program computes is marked, and judged from its saved value');
+  const d4 = SimKit.describePrRow(row(4), rep[4]);
+  check(/saved/.test(d4.text) && /POSREG\.VA/.test(d4.title), 'and its verdict says it is the saved value (' + d4.text + ')');
+  check(row(6).v.status === 'limit' && rep[6].computed.length === 0, 'a joint PR past a limit is a limit verdict');
+  check(rep[7].kind === 'unused' && row(7).v.status === 'unknown' && /no motion line uses it/.test(row(7).v.note), 'a Cartesian PR with no use site is unknown, with the reason');
+  const picked = SimKit.prReport(programs, posregs, Object.assign({}, simPr, { prFrames: { 7: { uf: 1, ut: 1 }, 2: { uf: 2, ut: 1 } } }));
+  check(picked[7].rows[0].v.status === 'ok' && picked[7].rows[0].from === 'picked', 'a picked UF/UT judges a PR nothing uses');
+  check(picked[2].rows.length === 1 && picked[2].rows[0].v.status === 'unreach', 'a picked pair replaces the ones its moves select');
+  check(row(8).v.status === 'unknown' && /set from a register or conditionally at line 16/.test(row(8).v.note), 'UFRAME_NUM from a register: unknown, never a guess');
+  check(row(10).uf === 1 && row(10).ut === 1 && row(10).v.status === 'ok', 'a subprogram inherits the frames its caller selected before the CALL');
+  check(row(11).v.status === 'unknown' && /not set here or by any caller/.test(row(11).v.note), 'frames nobody chose: unknown');
+  check(!rep[12], 'an uninitialized PR has no verdict');
+  // frames: only statements that always run set them
+  const fr = (body) => SimKit.prUses({ A: mk('A', body.concat(['   9:J PR[1] 100% FINE    ;'])) }).byPr[1].targets[0];
+  const t1 = fr(['   1:  UFRAME_NUM=1 ;', '   2:  UTOOL_NUM=1 ;', '   3:  !UFRAME_NUM=3 ;', '   4:  //UTOOL_NUM=2 ;']);
+  check(t1.uframe.n === 1 && t1.utool.n === 1, 'a remark or disabled line naming UFRAME_NUM / UTOOL_NUM does not set it');
+  const t2 = fr(['   1:  UFRAME_NUM=1 ;', '   2:  UTOOL_NUM=1 ;', '   3:  IF R[1]=1,UFRAME_NUM=2 ;']);
+  check(t2.uframe.n === null && /conditionally at line 3/.test(t2.uframe.reason) && t2.utool.n === 1, 'IF cond,UFRAME_NUM=n is not taken as always running');
+  const t3 = fr(['   1:  UFRAME_NUM=1 ;', '   2:  UTOOL_NUM=1 ;', '   3:  IF R[1]=1 THEN ;', '   4:  UFRAME_NUM=2 ;', '   5:  ENDIF ;']);
+  check(t3.uframe.n === null && /inside an IF or FOR block at line 4/.test(t3.uframe.reason), 'a set inside an IF block leaves the frame unknown after it');
+  const t4 = fr(['   1:  IF R[1]=1 THEN ;', '   2:  UFRAME_NUM=2 ;', '   3:  ENDIF ;', '   4:  UFRAME_NUM=1 ;', '   5:  UTOOL_NUM=1 ;']);
+  check(t4.uframe.n === 1 && t4.utool.n === 1, 'and an unconditional set after it is known again');
+  // callers three levels up still decide a program's frames, and a deep library stays quick
+  const chain = {
+    TOP: mk('TOP', ['   1:  UFRAME_NUM=1 ;', '   2:  UTOOL_NUM=1 ;', '   3:  CALL L1 ;']),
+    L1: mk('L1', ['   1:  CALL L2 ;']), L2: mk('L2', ['   1:  CALL L3 ;']),
+    L3: mk('L3', ['   1:J PR[1] 100% FINE    ;'])
+  };
+  const tc = SimKit.prUses(chain).byPr[1].targets[0];
+  check(tc.uframe.n === 1 && tc.utool.n === 1, 'frames set three callers up are inherited');
+  const many = {};
+  for (let i = 0; i < 1200; i++) many['P' + i] = mk('P' + i, ['   1:  CALL P' + ((i + 1) % 1200) + ' ;', '   2:J PR[1] 100% FINE    ;']);
+  const t0 = Date.now();
+  SimKit.prUses(many);
+  check(Date.now() - t0 < 1000, '1200 programs that all need inheriting take ' + (Date.now() - t0) + ' ms');
+
+  const uses = SimKit.prUses(programs);
+  check(uses.indirect.length === 1 && uses.indirect[0].line === 7, 'a move to PR[R[1]] is not attributed to any PR');
+  const f = SimKit.prFindings(rep);
+  const f6 = f.find((x) => /^PR\[6/.test(x.message)), f4 = f.find((x) => /^PR\[4/.test(x.message)), f2 = f.find((x) => /^PR\[2/.test(x.message));
+  check(f6 && f6.rule === 'point-limit' && f6.severity === 'error' && f6.refs[0].line === 11, 'a taught PR past a limit is an error on the move that uses it');
+  check(f4 && f4.severity === 'warn' && /saved value/.test(f4.message), 'a computed one is only a warning, and says why');
+  check(f2 && f2.rule === 'point-unreachable' && /UF2\/UT1/.test(f2.message) && f2.refs[0].line === 6, 'the finding names the PR and its frame pair');
+  check(!f.some((x) => /^PR\[(1|3|5|7|10)[:\]]/.test(x.message)), 'nothing is said about fine, offset or undetermined PRs');
+  check(SimKit.prReport(programs, [], simPr) === null && SimKit.prReport(programs, null, simPr) === null, 'no POSREG, no verdict');
+  SimKit.use(null);
+  check(SimKit.prReport(programs, posregs, null) === null, 'no model, no verdict');
+
+  // the real cell: the controller taught these, so none may be an error
+  SimKit.use(sim);
+  const real = {};
+  for (const f2n of fs.readdirSync(td).filter((x) => /\.ls$/i.test(x))) {
+    const src = read(f2n);
+    if (!/^\/PROG\b/m.test(src)) continue;
+    const pp = P.parseLS(src, f2n);
+    real[pp.name] = { parsed: pp };
+  }
+  const prs = VA.parsePosreg(read('posreg.va'));
+  const rr = SimKit.prReport(real, prs, sim);
+  const rf = SimKit.prFindings(rr);
+  const rows = Object.keys(rr).reduce((a, k) => a.concat(rr[k].rows), []);
+  check(rows.filter((x) => x.v.status === 'ok').length > 30, rows.filter((x) => x.v.status === 'ok').length + ' PR verdicts are ok on the real cell');
+  check(rf.filter((x) => x.severity === 'error').length === 0, 'no error-level finding on a PR the controller taught' + (rf.length ? ': ' + rf[0].message : ''));
+  check(rows.filter((x) => x.v.status === 'unknown').every((x) => x.v.note), 'every unknown names its reason');
+  SimKit.use(sim);
+}
+
+console.log('\n-- wireframe --');
+{
+  const RV = require('../js/robotview.js');
+  SimKit.use(sim);
+  const j = bundle.curpos.joints;
+  const near = (a, b, t) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) < (t || 1e-6);
+  const arm = SimKit.armPoints(j);
+  check(arm.length === 8 && near(arm[0], [0, 0, -Sim.GEOM.d1]), 'the arm runs from the floor plate (d1 below world) through 6 links to the faceplate');
+  check(near(arm[7], Sim.origin(Sim.fk(j, null)), 1e-6), 'and ends exactly on the solver\'s faceplate');
+  check(arm.slice(0, 7).every((p, i) => i === 0 || Math.hypot(p[0] - arm[i - 1][0], p[1] - arm[i - 1][1], p[2] - arm[i - 1][2]) > 1), 'no two links start on the same point (the faceplate is the link 6 origin)');
+  const ortho = (t) => Math.abs(Math.hypot(...t.x) - 1) < 1e-9 && Math.abs(t.x[0] * t.y[0] + t.x[1] * t.y[1] + t.x[2] * t.y[2]) < 1e-9 &&
+    Math.abs(t.z[0] - (t.x[1] * t.y[2] - t.x[2] * t.y[1])) < 1e-9;
+  const live = SimKit.liveGeometry(bundle.curpos, sim);
+  const tcpT = live.geom.triads.find((t) => /^UT/.test(t.label));
+  check(near(tcpT.o, [bundle.curpos.world.x, bundle.curpos.world.y, bundle.curpos.world.z], 0.1), 'the live tool triad sits on CURPOS.DG\'s world position');
+  check(live.geom.triads.map((t) => t.label).join() === 'world,UF3,UT1' && live.geom.triads.every(ortho), 'world, user frame 3 and tool 1 are drawn as right-handed unit triads');
+  check(live.pastLimit === false && live.geom.lines[0].color === 'arm' && !live.geom.note, 'a pose inside its limits is drawn plain');
+  const past = SimKit.liveGeometry({ joints: [0, -120, 0, 0, 0, 0], uframe: 0, utool: 0 }, sim);
+  check(past.pastLimit === true && past.geom.lines[0].color === 'warn' && /past its travel/.test(past.geom.note), 'one past a limit is drawn red and says so');
+  check(SimKit.liveGeometry({ joints: j, uframe: 9, utool: 9 }, Object.assign({}, sim, { frames: null })).notes.length === 2, 'frames that are not loaded are said so, not guessed');
+
+  const g0 = (o) => Object.assign({ rep: 'cartesian', uf: 0, ut: 0, config: null, coords: {} }, o);
+  const cart2 = (x, y, z, w, p, r) => ({ X: { value: x }, Y: { value: y }, Z: { value: z }, W: { value: w }, P: { value: p }, R: { value: r } });
+  const wp2 = Sim.poseToWpr(Sim.fk([0, -20, 10, 0, 40, 0], null));
+  const vOk = SimKit.verdict(g0({ coords: cart2(wp2.x, wp2.y, wp2.z, wp2.w, wp2.p, wp2.r), config: Sim.formatConfig(Sim.configOf([0, -20, 10, 0, 40, 0], null)) }), sim, SimKit.status());
+  const gOk = SimKit.pointGeometry(vOk, { label: 'P[1]', uf: 0 });
+  check(gOk.lines[0].color === 'arm' && near(gOk.triads[gOk.triads.length - 1].o, [wp2.x, wp2.y, wp2.z], 1e-6) && gOk.triads.slice(-1)[0].label === 'P[1]', 'a reachable point: the arm, and the point\'s own frame where it was taught');
+  check(near(gOk.lines[0].pts[7], gOk.triads.slice(-1)[0].o, 1e-6), 'the arm\'s faceplate is on the point (no tool)');
+  const vFar = SimKit.verdict(g0({ coords: cart2(5000, 0, 0, 0, 0, 0) }), sim, SimKit.status());
+  const gFar = SimKit.pointGeometry(vFar, { label: 'P[2]' });
+  check(gFar.lines.length === 0 && gFar.triads.some((t) => t.label === 'P[2]') && /no arm configuration/.test(gFar.note), 'an unreachable point: its frame is drawn, no arm is invented');
+  const vLim = SimKit.verdict({ rep: 'joint', uf: 0, ut: 0, coords: { J1: { value: 0 }, J2: { value: -95 }, J3: { value: 0 }, J4: { value: 0 }, J5: { value: 0 }, J6: { value: 0 } } }, sim, SimKit.status());
+  check(SimKit.pointGeometry(vLim, {}).lines[0].color === 'warn', 'a point past a limit is drawn red');
+  const vPr = SimKit.verdict(g0({ uf: 3, ut: 1, coords: cart2(wp2.x, wp2.y, wp2.z, wp2.w, wp2.p, wp2.r) }), sim, SimKit.status());
+  const gPr = SimKit.pointGeometry(vPr, { label: 'PR[9]', uf: 3 });
+  check(gPr.triads.map((t) => t.label).join() === 'world,UF3,PR[9]', 'a PR is drawn under its frame pair: world, UF3 and the PR');
+  check(SimKit.pointGeometry({ status: 'unknown', note: 'x' }, {}).lines.length === 0, 'an unknown verdict draws only the world');
+  SimKit.use(null);
+  check(SimKit.pointGeometry(vOk, {}) === null && SimKit.liveGeometry(bundle.curpos, null) === null, 'no model, no drawing');
+  SimKit.use(sim);
+
+  // projection and drawing
+  const view = { cx: 100, cy: 100, k: 0.1, center: [0, 0, 0] };
+  const front = { yaw: 0, pitch: 0, zoom: 1, px: 0, py: 0 }, top = { yaw: 0, pitch: Math.PI / 2, zoom: 1, px: 0, py: 0 };
+  const a = RV.project(front, [1000, 0, 0], view), b = RV.project(front, [0, 0, 1000], view);
+  check(Math.abs(a.x - 200) < 1e-9 && Math.abs(a.y - 100) < 1e-9 && Math.abs(b.x - 100) < 1e-9 && Math.abs(b.y - 0) < 1e-9, 'front view: world X is right, world Z is up');
+  const c = RV.project(top, [0, 1000, 0], view);
+  check(Math.abs(c.x - 100) < 1e-9 && Math.abs(c.y - 0) < 1e-6, 'top view: world Y is up the screen');
+  const iso = { yaw: -0.75, pitch: 0.5, zoom: 1, px: 0, py: 0 };
+  const p0 = RV.project(iso, [0, 0, 0], view), p1 = RV.project(iso, [300, -200, 150], view);
+  const q1 = RV.project(Object.assign({}, iso, { yaw: 1.9 }), [300, -200, 150], view);
+  // an orbit about the vertical axis keeps every height and every distance from that axis
+  check(Math.abs(p0.x - 100) < 1e-9 && Math.abs(p0.y - 100) < 1e-9 && Math.abs((100 - p1.y) / 0.1 - (100 - q1.y) / 0.1) > 0, 'orbiting changes the picture but not the centre');
+  const calls = { stroke: 0, text: [], arc: 0 };
+  const ctx = new Proxy({}, { get: (t, k) => (k === 'stroke' ? () => { calls.stroke++; } : k === 'fillText' ? (s) => { calls.text.push(s); } : k === 'arc' ? () => { calls.arc++; } : () => {}), set: () => true });
+  RV.draw({ width: 400, height: 300, __dpr: 1, getContext: () => ctx }, live.geom, { ink: '#000', muted: '#888', line: '#ccc', arm: '#06c', warn: '#c00', path: '#0a0', ref: '#fa0' });
+  check(calls.stroke >= 1 + 1 + live.geom.triads.length * 3 && calls.text.join() === 'world,UF3,UT1' && calls.arc === live.geom.dots.length, 'drawing strokes the floor, the arm, three axes per triad, and labels the triads');
+  // the mouse: the page scrolls past the view, and the wheel zooms only once it has been clicked
+  {
+    const listeners = {}, doc = { activeElement: null };
+    const el = (tag) => {
+      const e = { tag, style: {}, children: [], attrs: {}, ownerDocument: doc, isConnected: true, clientWidth: 400, clientHeight: 300,
+        appendChild(c) { e.children.push(c); return c; }, setAttribute(k, v) { e.attrs[k] = v; },
+        addEventListener(t, f) { (e.l = e.l || {})[t] = f; }, focus() { doc.activeElement = e; },
+        getContext: () => ctx, setPointerCapture() {} };
+      return e;
+    };
+    doc.createElement = el;
+    const host = el('div');
+    RV.reset();
+    RV.mount(host, () => live.geom);
+    const canvas = host.children[0];
+    const wheel = (dy) => { const ev = { deltaY: dy, prevented: false, preventDefault() { this.prevented = true; } }; canvas.l.wheel(ev); return ev; };
+    const z0 = RV.camera.zoom, e1 = wheel(-100);
+    check(RV.camera.zoom === z0 && !e1.prevented, 'the wheel over an unclicked view scrolls the page and does not zoom');
+    canvas.l.pointerdown({ clientX: 5, clientY: 5, pointerId: 1, button: 0 });
+    canvas.l.pointerup({ pointerId: 1 });
+    const e2 = wheel(-100);
+    check(RV.camera.zoom > z0 && e2.prevented, 'after a click the wheel zooms');
+    canvas.l.pointerdown({ clientX: 100, clientY: 100, pointerId: 1, button: 0 });
+    canvas.l.pointermove({ clientX: 140, clientY: 100, pointerId: 1 });
+    canvas.l.pointerup({ pointerId: 1 });
+    check(Math.abs(RV.camera.yaw - (RV.PRESETS.Iso[0] + 0.4)) < 1e-9, 'dragging sideways orbits about the vertical axis');
+    // and the right way round: the point nearest the viewer follows the cursor to the right
+    const vw = { cx: 0, cy: 0, k: 1, center: [0, 0, 0] }, near = [0, -1000, 0];
+    const before = RV.project(Object.assign({}, RV.camera, { yaw: 0 }), near, vw).x;
+    const after = RV.project(Object.assign({}, RV.camera, { yaw: 0.4 }), near, vw).x;
+    check(after > before, 'dragging right moves the near side of the arm to the right, like grabbing it');
+    canvas.l.dblclick();
+    check(RV.camera.zoom === 1 && RV.camera.yaw === RV.PRESETS.Iso[0], 'double-click resets the camera');
+    check(canvas.attrs.tabindex === '0', 'the view can take focus');
+  }
+  const t0 = process.hrtime.bigint();
+  for (let i = 0; i < 200; i++) { SimKit.liveGeometry(bundle.curpos, sim); RV.draw({ width: 400, height: 300, __dpr: 1, getContext: () => ctx }, live.geom, { ink: '', muted: '', line: '', arm: '', warn: '', path: '', ref: '' }); }
+  const per = Number(process.hrtime.bigint() - t0) / 1e6 / 200;
+  check(per < 5, 'building and drawing a frame takes ' + per.toFixed(2) + ' ms');
+}
+
+console.log('\n-- program path --');
+{
+  const VA = require('../js/vaparse.js');
+  const programs = {};
+  for (const f of fs.readdirSync(td).filter((x) => /\.ls$/i.test(x))) {
+    const parsed = P.parseLS(read(f), f);
+    if (/^\/PROG\b/m.test(parsed.source) && parsed.name) programs[parsed.name] = { parsed };
+  }
+  const extern = { registers: VA.parseNumreg(P.unwrapMd(read('numreg.va'))), posregs: VA.parsePosreg(P.unwrapMd(read('posreg.va'))) };
+  SimKit.use(sim);
+
+  // signals text
+  const ps = SimKit.parseSignals('DI[17]=ON  DO[201]=1 F[3:Flag]=OFF GI[2]=65 R[30]=2.5 nonsense DI[1]=7');
+  check(ps.signals.DI[17] === 1 && ps.signals.DO[201] === 1 && ps.signals.F[3] === 0 && ps.signals.GI[2] === 65 && ps.signals.R[30] === 2.5,
+    'signals text: ON/1/OFF, a comment in the bracket, GI and R take numbers');
+  check(ps.bad.length === 2 && ps.bad.indexOf('nonsense') >= 0 && ps.bad.indexOf('DI[1]=7') >= 0, 'signals text: junk and a DI of 7 are reported, not guessed at');
+
+  // a cell program branches on cell state: with none set it makes no moves, and says what it read
+  const none = SimKit.runPath({ programs, entry: '_PK_CONV', draft: null, extern, sim });
+  check(!none.error && none.moves === 0 && none.unset.DI.indexOf(17) >= 0, 'no inputs set: no moves, and DI[17] is listed as read with no value');
+
+  const sg = SimKit.parseSignals('DI[17]=ON DI[71]=ON DO[201]=ON').signals;
+  let t0 = process.hrtime.bigint();
+  const run = SimKit.runPath({ programs, entry: '_PK_CONV', draft: null, extern, sim, signals: sg });
+  const ms = Number(process.hrtime.bigint() - t0) / 1e6;
+  check(run.moves > 3 && run.duration > 0 && run.start.from.indexOf('PR[1]') === 0, 'with its inputs set _PK_CONV runs: ' + run.moves + ' moves, ' + run.duration.toFixed(1) + ' s, from ' + run.start.from);
+  check(ms < 400, 'the run takes ' + ms.toFixed(0) + ' ms');
+  const segs = run.plan.segments;
+  check(segs.every((s) => s.samples.length >= 2 && s.samples.every((x) => x.p.every(Number.isFinite))), 'every sample of every move is a finite point');
+  check(segs.every((s) => s.uframe === 3 && s.utool === 1), 'its moves run in UF3/UT1, as the program selects');
+  // a PR move lands on the PR as saved (a draft with no offset, so nothing shifts it)
+  const pr30 = extern.posregs.find((r) => r.index === 30 && r.group === 1);
+  const mini = '/PROG  _PK_CONV\n/ATTR\n/MN\n   1:  UFRAME_NUM=3 ;\n   2:  UTOOL_NUM=1 ;\n   3:L PR[30] 100mm/sec FINE    ;\n/POS\n/END\n';
+  const runMini = SimKit.runPath({ programs, entry: '_PK_CONV', draft: mini, extern, sim });
+  const want = Sim.wprToPose({ x: pr30.coords.X, y: pr30.coords.Y, z: pr30.coords.Z, w: pr30.coords.W, p: pr30.coords.P, r: pr30.coords.R });
+  const tcpWant = Sim.origin(Sim.mul(Sim.wprToPose(bundle.frames.uframe[3]), want));
+  const got = runMini.moves === 1 ? runMini.plan.segments[0].taught : [1e9, 0, 0];
+  const miss = Math.hypot(tcpWant[0] - got[0], tcpWant[1] - got[1], tcpWant[2] - got[2]);
+  check(runMini.moves === 1 && miss < 0.05, 'L PR[30] in UF3/UT1 ends on PR[30] as saved (' + miss.toFixed(4) + ' mm)');
+
+  // the scrubber's two directions
+  const first = segs[0];
+  check(SimKit.segmentForLine(run, '_PK_CONV', first.lineNo, 0) === 0, 'a move line maps to its move');
+  const nonMove = first.lineNo + 1;
+  check(SimKit.segmentForLine(run, '_PK_CONV', nonMove, 0) === 0, 'a line that does not move belongs to the move before it');
+  check(SimKit.segmentsAtLine(run, '_pk_conv', first.lineNo)[0] === 0, 'program names match regardless of case');
+  const p0 = SimKit.pathPose(run, 0), p1 = SimKit.pathPose(run, 1.5), pEnd = SimKit.pathPose(run, 999);
+  check(p0.i === 0 && p1.i === 1 && Math.abs(p1.f - 0.5) < 1e-9 && pEnd.i === segs.length - 1 && pEnd.f === 1, 'pathPose: whole numbers start a move, the fraction is how far through, past the end clamps');
+  check(p0.j.every(Number.isFinite) && p1.j.every(Number.isFinite), 'pathPose gives joint angles');
+  const d0 = SimKit.describeSegment(run, 0);
+  check(d0.line === first.lineNo && d0.pair === 'UF3/UT1' && /^J PR\[31\]/.test(d0.text), 'a move in words: ' + d0.text + ' · ' + d0.speed + ' · ' + d0.term);
+
+  // geometry: one line per move, the arm at the scrubber, stable framing
+  const g1 = SimKit.pathGeometry(run, 0), g2 = SimKit.pathGeometry(run, 4.5);
+  check(g1.lines.length >= segs.length + 1 && g1.dots.length >= segs.length, 'one line per move, then the arm (and its tool)');
+  check(g1.fit.radius === g2.fit.radius && g1.fit.center.join() === g2.fit.center.join(), 'the framing does not move while scrubbing');
+  check(g1.lines.filter((l) => l.color === 'arm').length >= 2, 'the current move is drawn in the accent colour');
+
+  // rows of the editor text <-> program lines (CRLF, a wrapped instruction, the /POS block)
+  const txt = '/PROG  X\r\n/ATTR\r\n/MN\r\n   1:  !hi ;\r\n   2:L P[1] 100mm/sec\r\n      FINE ;\r\n  10:  CALL Y ;\r\n/POS\r\nP[1]{\r\n   GP1:\r\n};\r\n/END\r\n';
+  check(SimKit.rowOfLine(txt, 2) === 4 && SimKit.rowOfLine(txt, 10) === 6 && SimKit.rowOfLine(txt, 99) === -1, 'line -> row in the editor text');
+  check(SimKit.lineAtRow(txt, 4) === 2 && SimKit.lineAtRow(txt, 5) === 2 && SimKit.lineAtRow(txt, 6) === 10, 'row -> line, a wrapped continuation belongs to the line above');
+  check(SimKit.lineAtRow(txt, 1) === null && SimKit.lineAtRow(txt, 8) === null, 'header and /POS rows belong to no line');
+
+  // the editor's unsaved text is what runs
+  const src = programs._PK_CONV.parsed.source;
+  const slow = src.replace('R[102:EmptySpd-J]%', '10%');
+  check(slow !== src, 'test text: the speed token is where it was expected');
+  const runSlow = SimKit.runPath({ programs, entry: '_PK_CONV', draft: slow, extern, sim, signals: sg });
+  check(runSlow.moves === run.moves && runSlow.duration > run.duration + 3, 'a draft with a slower first move runs slower (' + run.duration.toFixed(1) + ' -> ' + runSlow.duration.toFixed(1) + ' s)');
+  check(programs._PK_CONV.parsed.source === src, 'the saved program is untouched by running a draft');
+  const runBroken = SimKit.runPath({ programs, entry: '_PK_CONV', draft: 'not a program', extern, sim, signals: sg });
+  check(runBroken && !runBroken.error && runBroken.moves === 0, 'garbage in the editor runs as an empty program rather than throwing');
+
+  // a register set by hand replaces the robot's value for the run only
+  const r30 = SimKit.runPath({ programs, entry: '_PK_CONV', draft: null, extern, sim, signals: SimKit.parseSignals('DI[17]=ON DI[71]=ON DO[201]=ON R[31]=1').signals });
+  check(r30 && !r30.error, 'a register what-if runs');
+
+  // every program of the real cell runs without throwing, within a budget
+  let worst = 0, ran = 0, withMoves = 0, threw = [];
+  for (const name of Object.keys(programs)) {
+    const t = process.hrtime.bigint();
+    let r;
+    try { r = SimKit.runPath({ programs, entry: name, draft: null, extern, sim }); } catch (e) { threw.push(name + ': ' + e.message); continue; }
+    worst = Math.max(worst, Number(process.hrtime.bigint() - t) / 1e6);
+    ran++;
+    if (r.moves) withMoves++;
+    if (r.plan) SimKit.pathGeometry(r, 0);
+  }
+  check(!threw.length, 'all ' + ran + ' programs of the real cell run without throwing' + (threw.length ? ': ' + threw.slice(0, 3).join('; ') : ''));
+  check(worst < 1500, 'the slowest of them takes ' + worst.toFixed(0) + ' ms (' + withMoves + ' make moves with no inputs set)');
+
+  // no robot model, no run
+  const none2 = (SimKit.use({ lib: 'x', rev: 99 }), SimKit.runPath({ programs, entry: '_PK_CONV', draft: null, extern, sim: null }));
+  check(none2.error && /model/i.test(none2.error), 'no robot model: a plain message, not a run');
+  SimKit.use(sim);
+}
+
+console.log('\n-- reference positions --');
+{
+  const VA = require('../js/vaparse.js');
+  const FS = global.FanucSim;
+  const t0 = process.hrtime.bigint();
+  const b2 = SimKit.bundleFromTexts({ symotn: read('symotn.va'), frame: read('frame.dg'), curpos: read('curpos.dg'), system: read('system.va') }, 'testdata');
+  const ms = Number(process.hrtime.bigint() - t0) / 1e6;
+  check(b2.refpos && b2.refpos.length === 15, 'SYSTEM.VA gives the 15 taught reference positions of the real cell');
+  check(ms < 250, 'reading all four files (a 2.3 MB SYSTEM.VA among them) takes ' + ms.toFixed(0) + ' ms');
+  check(JSON.stringify(b2.refpos).length < 20000 && !JSON.stringify(b2).includes('Storage: SHADOW'), 'what is kept is a few kilobytes of plain objects, not the system dump (' + JSON.stringify(b2.refpos).length + ' bytes)');
+  const home = b2.refpos.find((r) => r.id === 1);
+  check(home.comment === 'Home' && home.signal === 33 && home.axes[1].value === -60 && home.axes[1].tol === 2 && home.axes[4].value === 20, 'Home: DO[33], J2 -60 ± 2, J5 20 (radians in the file, degrees here)');
+  check(b2.refpos.find((r) => r.id === 5).axes[0].tol === 200 && b2.refpos.find((r) => r.id === 16).uop === 7, 'Transit opens J1 to 200; Left-Racks Appr is on UO[7]');
+  check(SimKit.bundleFromTexts({ symotn: read('symotn.va') }, 't').refpos === null, 'a backup without SYSTEM.VA has no reference positions');
+  check(JSON.parse(JSON.stringify(b2)).refpos.length === 15, 'the stored form survives JSON');
+
+  const simR = Object.assign({ lib: 'backup:testdata', rev: 2 }, b2);
+  SimKit.use(simR);
+  const list = SimKit.refList(simR);
+  check(list.length === 15 && list.every((r) => SimKit.refOrigin(r) === 'backup'), 'with no edits every row shows the backup\'s numbers');
+
+  // the model against the robot: at the backup's CURPOS pose every DO in IOSTATE.DG agrees with the geometry
+  const io = VA.parseIOState(P.unwrapMd(read('iostate.dg')));
+  const pred = SimKit.refPredict(list, b2.curpos.joints, io);
+  const judged = pred.filter((x) => x.agree !== null);
+  check(judged.length === 15 && judged.every((x) => x.agree), 'predicted ON/OFF matches the real DO for all ' + judged.length + ' reference positions at the backup\'s pose');
+  const on = pred.filter((x) => x.on).map((x) => x.id);
+  check(on.length === 1 && on[0] === 16 && pred.find((x) => x.id === 16).real === true, 'only Left-Racks Appr is ON, and DO[211] really is');
+  check(SimKit.refPredict(list, null, io).length === 0, 'no pose, no prediction');
+
+  // what-ifs sit beside the backup's numbers
+  const sE = Object.assign({}, simR, { refEdits: { 16: { axes: [{}, { tol: 1 }, {}, {}, {}, {}] } } });
+  const lE = SimKit.refList(sE), r16 = lE.find((r) => r.id === 16);
+  check(SimKit.refOrigin(r16) === 'edited' && r16.axes[1].tol === 1 && r16.original.axes[1].tol === 5, 'an edit changes the row and keeps the backup\'s number beside it');
+  check(simR.refpos.find((r) => r.id === 16).axes[1].tol === 5, 'the backup\'s own record is untouched');
+  const pE = SimKit.refPredict(lE, b2.curpos.joints, io).find((x) => x.id === 16);
+  check(pE.on && pE.clearance === -1 + 0 || pE.on, 'a tighter window that still holds the pose stays ON (clearance ' + pE.clearance + ')');
+  const sT = Object.assign({}, simR, { refEdits: { 16: { axes: [{}, { value: -41, tol: 0.5 }, {}, {}, {}, {}] } } });
+  const pT = SimKit.refPredict(SimKit.refList(sT), b2.curpos.joints, io).find((x) => x.id === 16);
+  check(pT.on === false && pT.agree === false && pT.worst === 'J2' && Math.abs(pT.clearance - 0.5) < 1e-9, 'moving J2 a degree off the arm with a 0.5° window drops the prediction OFF (0.5° short, on J2) while the robot says ON — a disagreement');
+  check(SimKit.refNoop(simR, 16, { axes: [{}, { tol: 5 }, {}, {}, {}, {}] }) && !SimKit.refNoop(simR, 16, { axes: [{}, { tol: 4 }, {}, {}, {}, {}] }), 'an edit equal to the backup is a no-op (so it can be dropped)');
+  const made = SimKit.refTeach(simR, b2.curpos.joints, 3, 'x');
+  check(made.id === 14 && made.source === 'typed' && made.axes.every((a, i) => a.value === b2.curpos.joints[i] && a.tol === 3) && !made.signal, 'a made-up position takes the first free slot (14), the arm\'s pose and the tolerance given, and no DO');
+  const sM = Object.assign({}, simR, { refTyped: [made] });
+  const lM = SimKit.refList(sM);
+  check(lM.length === 16 && SimKit.refOrigin(lM.find((r) => r.id === 14)) === 'typed', 'it is listed, marked as made up');
+
+  // writers: the same rule as SimBot's signalConflicts
+  const programs = {};
+  for (const f of fs.readdirSync(td).filter((x) => /\.ls$/i.test(x))) {
+    const parsed = P.parseLS(read(f), f);
+    if (/^\/PROG\b/m.test(parsed.source) && parsed.name) programs[parsed.name] = { parsed };
+  }
+  // a made-up program that writes a reference DO, reads it, and mentions it in a remark
+  const clash = '/PROG  ZZ_CLASH\n/ATTR\n/MN\n   1:  DO[211:OFF:At L-RacksApr]=ON ;\n   2:  IF (DO[211:OFF:At L-RacksApr]),JMP LBL[5] ;\n   3:  !DO[211]=OFF ;\n   4:  DO[33]=(OFF) ;\n   5:  WAIT DO[211]=ON ;\n   6:  F[3]=(DO[211:ON :x] OR F[1]) ;\n/POS\n/END\n';
+  programs.ZZ_CLASH = { parsed: P.parseLS(clash, 'ZZ_CLASH.LS') };
+  const w = SimKit.doWriters(programs, 'k1');
+  check((w[211] || []).length === 1 && w[211][0].line === 1 && (w[33] || []).length === 1 && w[33][0].line === 4, 'a write to a reference DO is found; reads, a WAIT and a remark are not');
+  let same = true, seen = 0;
+  const trace = [];
+  Object.keys(programs).forEach((n) => programs[n].parsed.lines.forEach((ln) => trace.push({ raw: ln.raw, prog: n, line: ln.num })));
+  list.forEach((rp) => {
+    if (!rp.signal) return;
+    const theirs = FS.signalConflicts(rp, trace).map((c) => c.where).sort().join();
+    const mine = (w[rp.signal] || []).map((x) => x.prog + ':' + x.line).sort().join();
+    seen += (w[rp.signal] || []).length;
+    if (theirs !== mine) { same = false; console.error('  differs for DO[' + rp.signal + ']: ' + theirs + ' | ' + mine); }
+  });
+  check(same, 'the lines found writing each reference DO are the ones SimBot\'s signalConflicts finds (' + seen + ' writes in all)');
+  check(SimKit.doWriters(programs, 'k1') === w, 'the writer index is cached by key');
+
+  // along a run: the geometry drives the DOs a program tests
+  const extern = { registers: VA.parseNumreg(P.unwrapMd(read('numreg.va'))), posregs: VA.parsePosreg(P.unwrapMd(read('posreg.va'))) };
+  const sg = SimKit.parseSignals('DI[17]=ON DI[71]=ON').signals;
+  const withRef = SimKit.runPath({ programs, entry: '_PK_CONV', draft: null, extern, sim: simR, signals: sg });
+  SimKit.use(sim);
+  const without = SimKit.runPath({ programs, entry: '_PK_CONV', draft: null, extern, sim, signals: sg });
+  SimKit.use(simR);
+  check(without.moves === 0 && withRef.moves > 5, 'with reference positions a program that waits on "At Conv Appr" gets there (' + withRef.moves + ' moves) — without them it branches away (' + without.moves + ')');
+  const watch = SimKit.refWatch(withRef, list);
+  const w1 = watch.find((x) => x.id === 1);
+  check(w1 && w1.spans.length >= 1 && w1.spans[0].t0 === 0 && w1.spans[0].i0 === 0, 'Home is ON from the start of the run (it starts at PR[1] Home)');
+  check(watch.every((x) => !x.nearest || Number.isFinite(x.nearest.clearance) && x.nearest.clearance > 0), 'every near miss is a positive number of degrees');
+  const w6 = watch.find((x) => x.id === 6);
+  check(w6 && w6.spans.length >= 1 && w6.nearest && w6.deepest && w6.deepest.clearance <= 0, 'InOut Cnvrs Appr turns ON on the way, with its tightest margin and its nearest miss');
+  check(watch.every((x) => x.spans.every((s) => s.t1 >= s.t0 && s.i1 >= s.i0)), 'spans run forward');
+  // an edit changes the run: squeeze a window and its span goes
+  const sSq = Object.assign({}, simR, { refEdits: { 1: { axes: [{ tol: 0.0001 }, {}, {}, {}, {}, {}] } } });
+  SimKit.use(sSq);
+  const runSq = SimKit.runPath({ programs, entry: '_PK_CONV', draft: null, extern, sim: sSq, signals: sg });
+  const wSq = SimKit.refWatch(runSq, SimKit.refList(sSq)).find((x) => x.id === 1);
+  check(wSq && wSq.spans.length >= 1, 'a window the start pose still sits inside stays ON at the start');
+  const sOff = Object.assign({}, simR, { refEdits: { 1: { enabled: false } } });
+  check(!SimKit.refWatch(withRef, SimKit.refList(sOff)).some((x) => x.id === 1), 'a switched-off position is not watched');
+  SimKit.use(sim);
+
+  // geometry for the view
+  SimKit.use(simR);
+  const rv = SimKit.refVerdict(list.find((r) => r.id === 3));
+  const rg = SimKit.pointGeometry(rv, { label: 'ref 3' });
+  check(rv.status === 'ok' && rg && rg.lines.length >= 1, 'a reference pose draws as an arm');
+  SimKit.use(sim);
+}
+
+if (require.main === module) {
+  console.log('');
+  if (failures) { console.error(failures + ' test(s) failed'); process.exit(1); }
+  console.log('All sim tests passed.');
+}
+module.exports = { check: check, failures: function () { return failures; } };
