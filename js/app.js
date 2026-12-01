@@ -9839,6 +9839,7 @@
       h('th', { text: 'Robot' }),
       h('th', { text: 'Address' }),
       h('th', { text: 'Backup folder' }),
+      h('th', { text: 'Backup prefix', title: 'What this robot’s dated backup folders are called inside that folder' }),
       h('th', {}),
       h('th', {}),
       h('th', {})
@@ -9883,10 +9884,10 @@
         }
       });
       folderBtn.disabled = running;
-      /* Beside the path because it is the other half of the same answer:
-       * where the backup lands, and what the folder is called. One robot
-       * filing into its own project folder does not need its name on every
-       * dated folder inside it; four sharing one folder do. */
+      /* Its own column beside the path: the two halves of one answer —
+       * where the backup lands, and what it is called when it gets there.
+       * One robot filing into its own project folder does not need its name
+       * on every dated folder inside it; four sharing one folder do. */
       var prefixOn = r.namePrefix !== false;
       var day = new Date().toISOString().slice(0, 10);
       var stem = (r.name || r.ip.replace(/[:.]/g, '-')) + '_';
@@ -9942,7 +9943,8 @@
           onclick: function () { seedCreds(); connectRobot(r.ip); }
         })]),
         h('td', {}, [h('span', { class: 'sr-ip mono', text: r.ip })]),
-        h('td', {}, [h('span', { class: 'bp-dest' }, [folderBtn, prefixBtn])]),
+        h('td', {}, [folderBtn]),
+        h('td', {}, [prefixBtn]),
         h('td', { class: 'sr-actions' }, [impBtn, quickBtn]),
         h('td', {}, [res]),
         h('td', {}, [h('span', {
