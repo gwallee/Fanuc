@@ -43,15 +43,72 @@
     /* SYSTEM.VA is 2+ MB and only its $REFPOS1 block is wanted: parse it here and
      * let the text go, so what is kept (and stored) is a few kilobytes. */
     try {
-      var rp = texts.system ? sim.parseRefPos(unwrap(texts.system)) : null;
-      if (rp) out.refpos = Array.from(rp.positions.values());
+      var rp = texts.system ? sim.parseRefPos(unwrap(texts.system), { all: true }) : null;
+      if (rp) {
+        out.refpos = Array.from(rp.positions.values());          // every slot, each marked unused or not
+        out.refInfo = { source: 'backup', slots: rp.slots, untaught: rp.untaught, unreadable: rp.unreadable };
+      }
     } catch (e) { /* unreadable */ }
     if (out.curpos && out.curpos.taken) out.taken = out.curpos.taken;
-    return (out.spec || out.frames || out.curpos || out.refpos) ? out : null;
+    out.raw = rawFiles(texts, out);
+    return (out.spec || out.frames || out.curpos || out.refpos || out.raw) ? out : null;
+  }
+
+  /* The text of the data files SimBot reads, kept beside the parsed forms so
+   * the SimBot window can be sent the library as files (slice 6). Only what
+   * SimBot's identify() would recognise is kept, under the names a backup
+   * gives them; SYMOTN.VA is cut down to the lines SimBot's parseSymotn reads
+   * (the file is 600+ KB and almost none of it is wanted); SYSTEM.VA is not
+   * kept at all, its $REFPOS1 block is written out of the parsed positions
+   * when a workspace is built. null when there is nothing. */
+  var RAW_MARKERS = {
+    'FRAME.DG': function (t) { return /^\s*Tool Frame\s*$/m.test(t) && /^\s*User Frame\s*$/m.test(t); },
+    'CURPOS.DG': function (t) { return /CURRENT\s+ROBOT\s+POSITION/i.test(t); },
+    'POSREG.VA': function (t) { return /\[\*POSREG\*\]/.test(t); },
+    'NUMREG.VA': function (t) { return /\[\*NUMREG\*\]/.test(t); },
+    'DCSVRFY.DG': function (t) { return /^DCS Version:/m.test(t); }
+  };
+
+  function rawFiles(texts, parsed) {
+    var raw = {}, any = false;
+    var keep = function (name, text) { raw[name] = text; any = true; };
+    if (texts.symotn && parsed.spec) keep('SYMOTN.VA', trimSymotn(unwrap(texts.symotn)));
+    [['frame', 'FRAME.DG'], ['curpos', 'CURPOS.DG'], ['posreg', 'POSREG.VA'], ['numreg', 'NUMREG.VA'], ['dcs', 'DCSVRFY.DG']].forEach(function (p) {
+      if (!texts[p[0]]) return;
+      var t = unwrap(texts[p[0]]);
+      if (RAW_MARKERS[p[1]](t)) keep(p[1], t);
+    });
+    return any ? raw : null;
+  }
+
+  /* The lines of SYMOTN.VA that SimBot's parseSymotn can use, nothing else.
+   * It looks a field up by its qualified name anywhere in the text, so every
+   * line holding one of those names is kept; an array is found by its header
+   * line and read from the rows under it, so those come with it. The sim
+   * tests hold this to giving the same answer as the whole file. */
+  var SYMOTN_NAMES = ['$SCR_GRP[1].$ROBOT_NAME', '$SCR_GRP[1].$ROBOT_MODEL', '$MRR_GRP[1].$PAYLOAD', '$GROUP[1].$PAYLOAD', '$PARAM_GROUP[1].$SPEEDLIM', '$PARAM_GROUP[1].$ROTSPEEDLIM'];
+  var SYMOTN_ROBOT = /\$SCR_GRP\[\d+\]\.\$ROBOT_NAME/;
+  var SYMOTN_ARRAY = /\$(?:LOWERLIMS|UPPERLIMS|LOWERLIMSDF|UPPERLIMSDF)\s+ARRAY\[\d+\]|(?:PARAM_GROUP|MRR_GRP)\[1\]\.\$JNTVELLIM\s+ARRAY\[\d+\]/;
+
+  function trimSymotn(text) {
+    var lines = String(text).split(/\r\n|\r|\n/), out = [];
+    for (var i = 0; i < lines.length; i++) {
+      var ln = lines[i], hit = SYMOTN_ROBOT.test(ln);
+      for (var k = 0; !hit && k < SYMOTN_NAMES.length; k++) hit = ln.indexOf(SYMOTN_NAMES[k]) >= 0;
+      if (hit) { out.push(ln); continue; }
+      if (SYMOTN_ARRAY.test(ln)) {
+        out.push(ln);
+        while (i + 1 < lines.length && /^\s*\[\d+\]/.test(lines[i + 1])) out.push(lines[++i]);
+      }
+    }
+    return out.join('\n') + '\n';
   }
 
   /* Names of the backup files read for the sim, whatever case they come in. */
-  var SIM_FILES = { 'symotn.va': 'symotn', 'frame.dg': 'frame', 'curpos.dg': 'curpos', 'system.va': 'system' };
+  var SIM_FILES = {
+    'symotn.va': 'symotn', 'frame.dg': 'frame', 'curpos.dg': 'curpos', 'system.va': 'system',
+    'posreg.va': 'posreg', 'numreg.va': 'numreg', 'dcsvrfy.dg': 'dcs'
+  };
 
   /* files: [{name, ...}], read(file) -> Promise<string>. Resolves to a bundle
    * or null. A file that fails to read is simply absent. */
@@ -881,34 +938,297 @@
     var lib = F();
     if (!lib || !sim) return [];
     var edits = sim.refEdits || {}, out = [];
-    (sim.refpos || []).forEach(function (rp) { out.push(edits[rp.id] ? lib.withEdits(rp, edits[rp.id]) : rp); });
-    (sim.refTyped || []).forEach(function (rp) { out.push(edits[rp.id] ? lib.withEdits(rp, edits[rp.id]) : rp); });
+    (sim.refpos || []).forEach(function (rp) { out.push(edits[rp.id] ? refApply(lib, rp, edits[rp.id]) : rp); });
+    (sim.refTyped || []).forEach(function (rp) { out.push(edits[rp.id] ? refApply(lib, rp, edits[rp.id]) : rp); });
     return out.sort(function (a, b) { return a.id - b.id; });
+  }
+
+  /* SimBot's withEdits covers angles, windows, enabled and the DO; a comment is
+   * FanucStudio's own addition. Once edited a comment is text, never
+   * "Uninitialized" again (the controller cannot put it back either). */
+  function refApply(lib, rp, edit) {
+    /* The controller has no per-axis switch, so an axis is always checked: an "unchecked"
+     * axis left in a what-if stored by an earlier build is ignored (a wide window is how an
+     * axis is skipped). */
+    if (edit && edit.axes) edit = Object.assign({}, edit, { axes: edit.axes.map(function (a) { return a ? { value: a.value, tol: a.tol } : a; }) });
+    var r = lib.withEdits(rp, edit);
+    if (edit && edit.comment !== undefined) { r.comment = String(edit.comment); r.commentUninit = false; }
+    return r;
+  }
+
+  /* Does this row differ from the numbers it came from? */
+  function refDiffers(lib, rp) {
+    if (!rp.original) return false;
+    return lib.isEdited(rp) || rp.comment !== rp.original.comment || !!rp.commentUninit !== !!rp.original.commentUninit;
   }
 
   /* Whose numbers a row shows: 'backup', 'edited' (backup's, changed here) or 'typed'. */
   function refOrigin(rp) {
     var lib = F();
     if (rp.source === 'typed') return 'typed';
-    return lib && rp.original && lib.isEdited(rp) ? 'edited' : 'backup';
+    return lib && refDiffers(lib, rp) ? 'edited' : 'backup';
   }
+
+  /* The travel of each axis for this library's robot, [[lo, hi] x 6] in degrees, or null when there is no model. */
+  function refAxisLimits(sim) {
+    var st = use(sim), lib = F();
+    if (!lib || !st.key || !lib.LIMITS) return null;
+    return lib.LIMITS.slice(0, 6).map(function (l) { return [l[0], l[1]]; });
+  }
+
+  /* An unused slot until someone edits it: then it is a position like any other. */
+  function refIsUnused(rp) { return !!rp.unused && refOrigin(rp) === 'backup'; }
+  function refLive(list) { return list.filter(function (r) { return !refIsUnused(r); }); }
 
   /* Would this edit change nothing against the backup's own numbers? */
   function refNoop(sim, id, edit) {
     var lib = F(), base = null;
     (sim.refpos || []).forEach(function (r) { if (r.id === id) base = r; });
-    return !!(lib && base && !lib.isEdited(lib.withEdits(base, edit)));
+    return !!(lib && base && !refDiffers(lib, refApply(lib, base, edit)));
   }
 
-  /* A new position taught from joint angles (the backup's CURPOS, say). */
-  function refTeach(sim, joints, tol, comment) {
-    var lib = F(), used = {};
-    refList(sim).forEach(function (r) { used[r.id] = true; });
-    var id = 1;
-    while (used[id] && id < 64) id++;
-    if (used[id]) return null;
-    var rp = lib.teachFrom(joints, { id: id, tol: tol, comment: comment || 'new' });
-    return rp;
+  /* The slots a new position can go to: not taught, and not unreadable (a slot
+   * whose listing could not be parsed may hold anything). */
+  function refFreeSlots(sim) {
+    var bad = {}, taught = {}, free = [];
+    ((sim && sim.refInfo && sim.refInfo.unreadable) || []).forEach(function (id) { bad[id] = true; });
+    refList(sim).forEach(function (r) { if (!r.unused) taught[r.id] = true; });
+    for (var id = 1; id <= 64; id++) if (!taught[id] && !bad[id]) free.push(id);
+    return free;
+  }
+
+  /* A new position taught from joint angles (the backup's CURPOS, say), onto
+   * slot `wantId` or the first free one. Where the slot is on the list as unused
+   * it becomes an EDIT of it ({id, edit}): the robot's own untaught copy stays its
+   * original, so what is sent is checked against a real read of that slot. With
+   * no such row (a library that never listed it) it is made up ({id, typed}).
+   * null when there is no free slot. */
+  function refTeach(sim, joints, tol, comment, wantId) {
+    var lib = F(), free = refFreeSlots(sim);
+    var id = wantId ? (free.indexOf(wantId) >= 0 ? wantId : null) : free[0];
+    if (!id) return null;
+    var row = null;
+    refList(sim).forEach(function (r) { if (r.id === id) row = r; });
+    if (row && row.unused) {
+      return { id: id, edit: { axes: joints.slice(0, 6).map(function (v) { return { value: v, tol: Math.abs(tol) }; }) } };
+    }
+    return { id: id, typed: lib.teachFrom(joints, { id: id, tol: tol, comment: comment || 'new' }) };
+  }
+
+  /* ---- a position built in SimBot ----
+   * SimBot's builder sends {type:'simbot.refpos', v:1, position:{id, comment,
+   * signal, enabled, axes:[{value, tol} x6]}}. It is text from another window:
+   * it is checked here, with the rules a hand edit lives by (the DO number is a
+   * whole number up to the highest DO the library knows, the name is up to 32
+   * characters from letters, digits and - _ . # / ( ) + : , with single spaces,
+   * an enabled position needs a window on some axis), and then it is only ever a
+   * what-if. Returns {ok, position} with the checked values, or {ok:false, error}. */
+  var COMMENT_OK = /^(?=.{0,32}$)(?:[A-Za-z0-9_.#\/()+:,-]+(?: [A-Za-z0-9_.#\/()+:,-]+)*)?$/;
+
+  function refValidatePosition(pos, opts) {
+    var maxDo = (opts && opts.maxDo) || 9999;
+    function bad(error) { return { ok: false, error: error }; }
+    if (!pos || typeof pos !== 'object' || Array.isArray(pos)) return bad('no position in it');
+    if (typeof pos.id !== 'number' || !isFinite(pos.id) || Math.floor(pos.id) !== pos.id || pos.id < 1 || pos.id > 64) return bad('the slot is a whole number from 1 to 64');
+    if (!Array.isArray(pos.axes) || pos.axes.length !== 6) return bad('a position has six axes');
+    var axes = [];
+    for (var i = 0; i < 6; i++) {
+      var a = pos.axes[i];
+      if (!a || typeof a !== 'object' || typeof a.value !== 'number' || typeof a.tol !== 'number' || !isFinite(a.value) || !isFinite(a.tol)) return bad('J' + (i + 1) + ' needs a number for the angle and for the window');
+      if (Math.abs(a.value) > 720 || a.tol < 0 || a.tol > 720) return bad('J' + (i + 1) + ' is out of range (angle within 720\u00b0, window 0 to 720\u00b0)');
+      axes.push({ value: a.value, tol: a.tol });
+    }
+    if (typeof pos.enabled !== 'boolean') return bad('enabled is true or false');
+    var signal = pos.signal === undefined ? 0 : pos.signal;
+    if (typeof signal !== 'number' || !isFinite(signal) || Math.floor(signal) !== signal || signal < 0 || signal > maxDo) {
+      return bad('the DO number is a whole number from 0 (none) to ' + maxDo + (maxDo === 9999 ? '' : ' (the DOs this robot has)'));
+    }
+    var comment = pos.comment === undefined ? '' : pos.comment;
+    if (typeof comment !== 'string' || !COMMENT_OK.test(comment)) return bad('the name is up to 32 characters from letters, digits and - _ . # / ( ) + : , with single spaces between words');
+    if (pos.enabled && axes.every(function (x) { return x.tol === 0; })) return bad('an enabled position needs a window on at least one axis: every window is 0');
+    return { ok: true, position: { id: pos.id, comment: comment, signal: signal, enabled: pos.enabled, axes: axes } };
+  }
+
+  /* Where a checked position goes in a library: an EDIT of the slot when the
+   * list has a row for it (taught or unused: the row stays the original, so what
+   * is sent later is checked against a real read of the slot), else a position
+   * made up here. {id, edit, overTaught} | {id, typed}. null for a slot whose
+   * listing could not be parsed (it may hold anything). */
+  function refFromBuilder(sim, pos) {
+    var bad = (sim && sim.refInfo && sim.refInfo.unreadable) || [];
+    if (bad.indexOf(pos.id) >= 0) return null;
+    var row = null;
+    refList(sim).forEach(function (r) { if (r.id === pos.id) row = r; });
+    var axes = pos.axes.map(function (a) { return { value: a.value, tol: a.tol }; });
+    if (row && row.source !== 'typed') {
+      return { id: pos.id, overTaught: !row.unused, edit: { axes: axes, enabled: pos.enabled, signal: pos.signal, comment: pos.comment } };
+    }
+    return {
+      id: pos.id,
+      typed: {
+        id: pos.id, comment: pos.comment, enabled: pos.enabled, signal: pos.signal, uop: null, home: false, source: 'typed', commentUninit: false,
+        axes: axes.map(function (a) { return { enabled: true, value: a.value, tol: a.tol }; })
+      }
+    };
+  }
+
+  /* Where a checked position goes in the library's what-ifs (a built one from SimBot, an imported one). */
+  function refStore(sim, made) {
+    if (made.edit) {
+      (sim.refEdits = sim.refEdits || {})[made.id] = made.edit;
+      sim.refTyped = (sim.refTyped || []).filter(function (x) { return x.id !== made.id; });
+    } else {
+      sim.refTyped = (sim.refTyped || []).filter(function (x) { return x.id !== made.id; }).concat([made.typed]);
+      if (sim.refEdits) delete sim.refEdits[made.id];
+    }
+  }
+
+  /* ---- reference positions from another robot's backup ----
+   * texts = { system, symotn } of that backup (SYSTEM.VA holds $REFPOS1, SYMOTN.VA says
+   * which robot it was). Nothing is written anywhere: this says what the backup holds, whether
+   * its robot is this library's robot, and what each position would become here. A position
+   * arrives as a what-if, on this library's own copy of the slot, like any other edit.
+   *
+   * Does the robot match? Compared by name (R-1000iA/80F is not R-1000iA/100F), then by each
+   * axis' travel. Unless it does, every position arrives DISABLED: angles are pendant angles
+   * and copy across, but a window cut for another arm can mean something else on this one.
+   * status: 'same' | 'limits' (same robot, a cell has set different travel) | 'different' | 'unknown'. */
+  function normName(x) { return String(x || '').toLowerCase().replace(/[^a-z0-9]/g, ''); }
+
+  function refImportMatch(src, tgt, tgtLimits) {
+    var sName = normName(src && src.robot), tName = normName(tgt && tgt.robot);
+    var sLim = src && (src.limits || src.defaults), tLim = (tgt && (tgt.limits || tgt.defaults)) || tgtLimits || null;
+    var m = { status: 'unknown', text: '', axes: [], source: src ? (src.robot || src.model || null) : null, target: tgt ? (tgt.robot || tgt.model || null) : null };
+    if (!src || (!sName && !src.model)) { m.text = 'The backup has no SYMOTN.VA that names its robot, so it cannot be told whether it is the same robot.'; return m; }
+    if (!tgt || (!tName && !tgt.model)) {
+      m.text = 'This library does not know its robot yet (no SYMOTN.VA), so it cannot be checked against ' + (m.source || 'the backup\u2019s robot') + '. On a connected robot use Read model from robot first.';
+      return m;
+    }
+    if (sName && tName ? sName !== tName : normName(src.model) !== normName(tgt.model)) {
+      m.status = 'different';
+      m.text = 'The backup is a ' + m.source + ', this library is a ' + m.target + '. The angles copy across but are not meant for this arm.';
+      return m;
+    }
+    if (sLim && tLim && sLim.length === 6 && tLim.length === 6) {
+      for (var i = 0; i < 6; i++) {
+        if (Math.abs(sLim[i][0] - tLim[i][0]) > 0.5 || Math.abs(sLim[i][1] - tLim[i][1]) > 0.5) m.axes.push({ axis: i, source: sLim[i], target: tLim[i] });
+      }
+    }
+    if (m.axes.length) {
+      m.status = 'limits';
+      m.text = 'Same robot (' + m.target + '), but the travel of ' + m.axes.map(function (a) { return 'J' + (a.axis + 1); }).join(', ') + ' is set differently.';
+    } else {
+      m.status = 'same';
+      m.text = 'Same robot (' + m.target + ').';
+    }
+    return m;
+  }
+
+  var IMPORT_NAME_BAD = /[^A-Za-z0-9_.#\/()+:, -]/g;
+
+  function refImportName(c) {
+    return String(c || '').replace(IMPORT_NAME_BAD, '-').replace(/ +/g, ' ').trim().slice(0, 32).trim();
+  }
+
+  /* What one source position becomes at slot `target` here: {pos, notes:[{warn, text}]}. Pure; the
+   * notes about the target slot are recomputed when the target changes. */
+  function refImportRow(sim, srcPos, target, ctx) {
+    var notes = [], enabled = !!srcPos.enabled, signal = srcPos.signal || 0;
+    var name = srcPos.commentUninit ? '' : refImportName(srcPos.comment);
+    if (!srcPos.commentUninit && name !== srcPos.comment) notes.push({ warn: false, text: 'name written as "' + name + '"' });
+    if (srcPos.signalType !== null && srcPos.signalType !== undefined && srcPos.signalType !== 2 && srcPos.signalIndex) notes.push({ warn: true, text: 'its output is port type ' + srcPos.signalType + ', not a DO: no DO is imported' });
+    if (signal > ctx.maxDo) { notes.push({ warn: true, text: 'DO[' + signal + '] is not on this robot: imported with no DO' }); signal = 0; }
+    if (enabled && ctx.disable) { enabled = false; notes.push({ warn: false, text: 'arrives disabled (' + ctx.disable + ')' }); }
+    if (enabled && srcPos.axes.every(function (a) { return a.tol === 0; })) { enabled = false; notes.push({ warn: true, text: 'every window is 0: arrives disabled' }); }
+    var lim = ctx.limits;
+    if (lim) {
+      srcPos.axes.forEach(function (a, i) {
+        if (a.value < lim[i][0] - 0.01 || a.value > lim[i][1] + 0.01) notes.push({ warn: true, text: 'J' + (i + 1) + ' ' + a.value + '\u00b0 is outside this robot\u2019s travel (' + lim[i][0] + ' to ' + lim[i][1] + '\u00b0)' });
+      });
+    }
+    var pos = { id: target, comment: name, signal: signal, enabled: enabled, axes: srcPos.axes.map(function (a) { return { value: a.value, tol: a.tol }; }) };
+    return { pos: pos, notes: notes.concat(refImportTargetNotes(sim, pos, target)) };
+  }
+
+  /* What is at the target slot now, and who else has the DO. */
+  function refImportTargetNotes(sim, pos, target) {
+    var notes = [], row = null, list = refList(sim);
+    list.forEach(function (r) { if (r.id === target) row = r; });
+    var bad = (sim && sim.refInfo && sim.refInfo.unreadable) || [];
+    if (target < 1 || target > 64 || Math.floor(target) !== target) return [{ warn: true, text: 'slot ' + target + ' does not exist (1 to 64)' }];
+    if (bad.indexOf(target) >= 0) return [{ warn: true, text: 'slot ' + target + ' could not be read from the robot: cannot import onto it' }];
+    if (row && !row.unused) notes.push({ warn: true, text: 'replaces taught slot ' + target + (row.comment ? ' "' + row.comment + '"' : '') + ' (as an edit you can undo)' });
+    if (pos.signal) {
+      var clash = list.filter(function (r) { return r.id !== target && !refIsUnused(r) && r.signal === pos.signal; })[0];
+      if (clash) notes.push({ warn: true, text: 'DO[' + pos.signal + '] is already used by slot ' + clash.id + (clash.comment ? ' "' + clash.comment + '"' : '') + ': sending will refuse' });
+    }
+    return notes;
+  }
+
+  function refImportPrepare(texts, sim, opts) {
+    var lib = F();
+    if (!lib) return { ok: false, error: 'the simulation is not loaded' };
+    if (!texts || !texts.system) return { ok: false, error: 'no SYSTEM.VA in that backup: reference positions are kept in it' };
+    var parsed = null;
+    try { parsed = lib.parseRefPos(unwrap(texts.system), { all: true }); } catch (e) { parsed = null; }
+    if (!parsed || !parsed.slots) return { ok: false, error: 'that SYSTEM.VA holds no $REFPOS1 block' };
+    var spec = null;
+    try { spec = texts.symotn ? lib.parseSymotn(unwrap(texts.symotn)) : null; } catch (e) { spec = null; }
+    var limits = refAxisLimits(sim);
+    var match = refImportMatch(spec, sim && sim.spec, limits);
+    var disable = match.status === 'same' || match.status === 'limits' ? '' : (match.status === 'different' ? 'a different robot' : 'robot not confirmed');
+    var maxDo = (opts && opts.maxDo) || 9999;
+    var rows = [];
+    Array.from(parsed.positions.values()).forEach(function (sp) {
+      if (sp.unused) return;
+      var r = refImportRow(sim, sp, sp.id, { maxDo: maxDo, limits: limits, disable: disable });
+      rows.push({ src: sp.id, srcName: sp.commentUninit ? '' : sp.comment, srcEnabled: !!sp.enabled, srcSignal: sp.signal || 0, srcPos: sp, target: sp.id, pos: r.pos, notes: r.notes });
+    });
+    return { ok: true, match: match, info: { slots: parsed.slots, untaught: parsed.untaught, unreadable: parsed.unreadable }, rows: rows, disable: disable, maxDo: maxDo, limits: limits };
+  }
+
+  /* Re-derive one row for a new target slot (the notes depend on it). */
+  function refImportRetarget(sim, prep, row, target) {
+    var r = refImportRow(sim, row.srcPos, target, { maxDo: prep.maxDo, limits: prep.limits, disable: prep.disable });
+    row.target = target;
+    row.pos = r.pos;
+    row.notes = r.notes;
+    return row;
+  }
+
+  /* Apply the chosen rows as what-ifs. rows = [{pos}] with pos.id the target. Nothing is applied if two rows
+   * share a target. Each is checked like any hand edit; one that is refused does not stop the rest.
+   * -> { applied: [id], refused: [{id, error}], clash: id|null } */
+  function refImportApply(sim, rows, opts) {
+    var seen = {}, out = { applied: [], refused: [], clash: null };
+    for (var i = 0; i < rows.length; i++) {
+      var id = rows[i].pos.id;
+      if (seen[id]) { out.clash = id; return out; }
+      seen[id] = true;
+    }
+    rows.forEach(function (r) {
+      var v = refValidatePosition(r.pos, { maxDo: opts && opts.maxDo });
+      if (!v.ok) { out.refused.push({ id: r.pos.id, error: v.error }); return; }
+      var made = refFromBuilder(sim, v.position);
+      if (!made) { out.refused.push({ id: r.pos.id, error: 'slot ' + r.pos.id + ' could not be read from the robot, so it may hold anything' }); return; }
+      refStore(sim, made);
+      out.applied.push(r.pos.id);
+    });
+    return out;
+  }
+
+  /* One line on what a read of the reference positions found: "64 slots read,
+   * none taught", "64 slots read, 3 taught, 61 unused", "64 slots read, 3 could
+   * not be parsed (slots 4, 9, 12)". info = {slots, untaught, unreadable[]},
+   * taught = how many came back taught. A read with no counts (an older one)
+   * says what it can. */
+  function refReadSummary(info, taught) {
+    if (!info || !info.slots) return taught + ' position' + (taught === 1 ? '' : 's') + ' read';
+    var bits = [taught ? taught + ' taught' : 'none taught'];
+    if (taught && info.untaught) bits.push(info.untaught + ' unused');
+    var bad = info.unreadable || [];
+    if (bad.length) bits.push(bad.length + ' could not be parsed (slot' + (bad.length === 1 ? ' ' : 's ') + bad.slice(0, 8).join(', ') + (bad.length > 8 ? ', …' : '') + ')');
+    return info.slots + ' slots read, ' + bits.join(', ');
   }
 
   /* The arm at a reference pose, as a verdict pointGeometry draws. */
@@ -985,6 +1305,82 @@
     return map;
   }
 
+  /* ---- the library as a SimBot workspace (slice 6) ----
+   * SimBot's own screen is opened from FanucStudio with the library already in
+   * it. What it is sent is SimBot's workspace format (its src/workspace.js:
+   * version, name, files {NAME: text}, settings, edits), built here and nowhere
+   * else so it can be tested without a browser. Programs go as <NAME>.LS (the
+   * editor's unsaved text where there is some); the data files go as the text
+   * they were read as; the reference positions go as a $REFPOS1 block written
+   * from the parsed numbers, the same degrees this page shows. FanucStudio's
+   * own what-ifs are NOT sent (they are not the robot's numbers, and SimBot has
+   * its own). */
+
+  var FILE_NAME = /^[A-Za-z0-9_.$-]{1,64}\.(?:ls|va|dg)$/i;       // SimBot's HOST_NAME
+
+  /* A $REFPOS1 block in SYSTEM.VA's own layout out of parsed positions
+   * (degrees). SimBot's parseRefPos reads it back to the same numbers. */
+  function refposVa(list) {
+    var rad = function (d) { return (d * Math.PI / 180).toExponential(7).replace(/e([+-])(\d)$/, 'e$10$2'); };
+    var bool = function (b) { return b ? 'TRUE' : 'FALSE'; };
+    var rows = function (vals) {
+      var out = [];
+      for (var i = 0; i < 9; i++) out.push('      [' + (i + 1) + '] = ' + rad(vals[i] || 0));
+      return out.join('\n');
+    };
+    var out = ['[*SYSTEM*]$REFPOS1  Storage: SHADOW  Access: RW  : ARRAY[64] OF REFPOS11_T'];
+    (list || []).forEach(function (rp) {
+      var p = '$REFPOS1[' + rp.id + '].';
+      out.push(
+        '     Field: ' + p + "$COMMENT Access: RW: STRING[32] = '" + String(rp.comment || '').replace(/['\r\n]/g, ' ') + "'",
+        '     Field: ' + p + '$ENABLED Access: RW: BOOLEAN = ' + bool(rp.enabled),
+        '     Field: ' + p + '$ATPERCH Access: RW: BOOLEAN = ' + bool(rp.uop === 7),
+        '     Field: ' + p + '$DOUT_TYPE Access: RW: INTEGER = ' + (rp.signalType === null || rp.signalType === undefined ? 2 : rp.signalType),
+        '     Field: ' + p + '$DOUT_INDX Access: RW: INTEGER = ' + (rp.signalIndex === undefined ? rp.signal || 0 : rp.signalIndex),
+        '     Field: ' + p + '$PERCHPOS  ARRAY[9] OF REAL',
+        rows(rp.axes.map(function (a) { return a.value; })),
+        '     Field: ' + p + '$PERCHTOL  ARRAY[9] OF REAL',
+        rows(rp.axes.map(function (a) { return a.tol; })),
+        '     Field: ' + p + '$HOMEPOS Access: RW: BOOLEAN = ' + bool(rp.home)
+      );
+    });
+    return out.join('\n') + '\n';
+  }
+
+  /* o = { name, programs: {NAME: {source}}, drafts: {NAME: text}, raw: {FILE: text}, refpos: [positions], saved }
+   * -> SimBot's workspace. Names SimBot would refuse are left out here too. */
+  function buildWorkspace(o) {
+    var files = {}, progs = o.programs || {}, drafts = o.drafts || {};
+    Object.keys(progs).forEach(function (n) {
+      var d = drafts[n];
+      var text = typeof d === 'string' ? d : progs[n] && progs[n].source;
+      var file = n + '.LS';
+      if (FILE_NAME.test(file) && typeof text === 'string' && text) files[file] = text;
+    });
+    var raw = o.raw || {};
+    Object.keys(raw).forEach(function (n) {
+      if (FILE_NAME.test(n) && typeof raw[n] === 'string' && raw[n]) files[n] = raw[n];
+    });
+    var taughtRefs = (o.refpos || []).filter(function (r) { return !r.unused; });
+    if (taughtRefs.length) files['SYSTEM.VA'] = refposVa(taughtRefs);
+    return {
+      version: 1,
+      saved: o.saved || new Date().toISOString(),
+      name: String(o.name || ''),
+      files: files,
+      settings: {},
+      edits: { pr: {}, r: {}, frames: null, refpos: {} }
+    };
+  }
+
+  /* What changed between two file sets: { files: {changed or new}, removed: [names], empty }. */
+  function filesDelta(prev, next) {
+    var changed = {}, removed = [], n = 0;
+    Object.keys(next).forEach(function (k) { if (prev[k] !== next[k]) { changed[k] = next[k]; n++; } });
+    Object.keys(prev).forEach(function (k) { if (!Object.prototype.hasOwnProperty.call(next, k)) removed.push(k); });
+    return { files: changed, removed: removed, empty: !n && !removed.length };
+  }
+
   /* ---- one-line account of the inputs, for the tab that uses them ---- */
   function summary(sim) {
     var st = cur.st, bits = [];
@@ -1007,7 +1403,8 @@
     armPoints: armPoints, pointGeometry: pointGeometry, liveGeometry: liveGeometry, parseCurpos: parseCurpos,
     simProgram: simProgram, prUses: prUses, prReport: prReport, describePrRow: describePrRow, prFindings: prFindings,
     runPath: runPath, parseSignals: parseSignals, pathPose: pathPose, pathGeometry: pathGeometry, segmentsAtLine: segmentsAtLine,
-    refList: refList, refOrigin: refOrigin, refNoop: refNoop, refTeach: refTeach, refVerdict: refVerdict, refPredict: refPredict,
+    buildWorkspace: buildWorkspace, filesDelta: filesDelta, refposVa: refposVa, trimSymotn: trimSymotn,
+    refList: refList, refOrigin: refOrigin, refIsUnused: refIsUnused, refAxisLimits: refAxisLimits, refValidatePosition: refValidatePosition, refFromBuilder: refFromBuilder, refStore: refStore, refImportPrepare: refImportPrepare, refImportRetarget: refImportRetarget, refImportRow: refImportRow, refImportTargetNotes: refImportTargetNotes, refImportApply: refImportApply, refImportMatch: refImportMatch, refLive: refLive, refNoop: refNoop, refTeach: refTeach, refFreeSlots: refFreeSlots, refReadSummary: refReadSummary, refVerdict: refVerdict, refPredict: refPredict,
     refWatch: refWatch, doWriters: doWriters,
     segmentForLine: segmentForLine, describeSegment: describeSegment, lineAtRow: lineAtRow, rowOfLine: rowOfLine
   };

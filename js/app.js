@@ -33,7 +33,11 @@
    * backup. Kept so a refresh, or a browser-picked folder with no path to
    * re-read, still knows the robot. */
   var SIM_PREFIX = 'fanuc-tp-studio.sim.v1.';
-  var SIM_FIELDS = ['manual', 'spec', 'frames', 'curpos', 'taken', 'source', 'prFrames', 'runSig', 'refpos', 'refEdits', 'refTyped', 'refFrom'];
+  /* The text of the data files SimBot reads (js/simkit.js rawFiles), ~60 KB a
+   * library, in a key of its own: if the browser is out of room, this is what
+   * is lost, never the parsed sim data beside it. */
+  var SIM_RAW_PREFIX = 'fanuc-tp-studio.simraw.v1.';
+  var SIM_FIELDS = ['manual', 'spec', 'frames', 'curpos', 'taken', 'source', 'prFrames', 'runSig', 'refpos', 'refEdits', 'refTyped', 'refFrom', 'refInfo'];
 
   var state = {
     programs: {},          // NAME -> { parsed, analysis, source, origin }
@@ -74,7 +78,8 @@
     checksOpen: {},        // {rule: bool} transient expand state in the Checks tab
     xrefOpen: {},          // {itemKey: true} expanded items in Cross-reference
     xrefFolded: {},        // {sectionId: true} sections collapsed in Cross-reference (saved)
-    xrefHideUnused: false, // Cross-reference: leave out items no program touches (saved)
+    refShowUnused: false, // Positions tab: list the reference position slots nobody has taught (saved)
+    xrefHideUnused: false,// Cross-reference: leave out items no program touches (saved)
     xrefFilter: '',
     checksProg: null,      // Checks tab: show only findings touching this program
     checksMode: 'lint',    // Checks tab: 'lint' (program checks) | 'dac' (DAC template checks)
@@ -118,6 +123,7 @@
     dataSeg: 'used',       // its view: 'used' | 'r' | 'pr' | 'io' (persisted)
     dataTab: 'r',          // Registers & I/O tab: 'r' | 'pr' | 'sr' | 'f' | 'io' (persisted)
     dataUsedOnly: false,   // that tab: list only what the programs touch (persisted)
+    dataHideView: false,   // that tab: never open the 3D view of a selected PR (persisted)
     dataHideUsage: false,  // that tab: drop the "Used at" column for a compact list (persisted)
     dataOpen: {},          // that tab: keys whose full "used at" list is expanded
     theme: 'auto'          // 'auto' (follow the system) | 'light' | 'dark' (persisted)
@@ -236,6 +242,7 @@
       if (['r', 'pr', 'sr', 'f', 'io'].indexOf(p.dataTab) !== -1) state.dataTab = p.dataTab;
       if (typeof p.dataUsedOnly === 'boolean') state.dataUsedOnly = p.dataUsedOnly;
       if (typeof p.dataHideUsage === 'boolean') state.dataHideUsage = p.dataHideUsage;
+      if (typeof p.dataHideView === 'boolean') state.dataHideView = p.dataHideView;
       if (typeof p.ignoreLineNums === 'boolean') state.ignoreLineNums = p.ignoreLineNums;
       if (typeof p.ignoreNames === 'boolean') state.ignoreNames = p.ignoreNames;
       if (typeof p.syncSplit === 'boolean') state.syncSplit = p.syncSplit;
@@ -250,6 +257,7 @@
       if (typeof p.hideNav === 'boolean') state.hideNav = p.hideNav;
       if (p.xrefFolded && typeof p.xrefFolded === 'object') state.xrefFolded = p.xrefFolded;
       if (typeof p.xrefHideUnused === 'boolean') state.xrefHideUnused = p.xrefHideUnused;
+      if (typeof p.refShowUnused === 'boolean') state.refShowUnused = p.refShowUnused;
       if ([5000, 15000, 60000, 0].indexOf(p.liveEvery) !== -1) state.liveEvery = p.liveEvery;
     } catch (e) { /* defaults */ }
     try {
@@ -267,12 +275,12 @@
         flowLayout: state.flowLayout, flowGaps: state.flowGaps, flowDetail: state.flowDetail,
         flowShow: state.flowShow, flowStructure: state.flowStructure, flowExpand: state.flowExpand,
         flowMini: state.flowMini, flowHideNav: state.flowHideNav, hideNav: state.hideNav,
-        xrefFolded: state.xrefFolded, xrefHideUnused: state.xrefHideUnused, liveEvery: state.liveEvery,
+        xrefFolded: state.xrefFolded, xrefHideUnused: state.xrefHideUnused, refShowUnused: state.refShowUnused, liveEvery: state.liveEvery,
         lastRobot: state.lastRobot || null, backupPick: state.backupPick,
         theme: state.theme, splitPct: state.splitPct,
         showAllProgs: state.showAllProgs, showData: state.showData, pathOpen: state.pathOpen, dataSeg: state.dataSeg,
         dataTab: state.dataTab, dataUsedOnly: state.dataUsedOnly,
-        dataHideUsage: state.dataHideUsage
+        dataHideUsage: state.dataHideUsage, dataHideView: state.dataHideView
       }));
     } catch (e) { /* session-only */ }
   }
@@ -451,6 +459,8 @@
     var sim = { lib: id, rev: 1 };
     SIM_FIELDS.forEach(function (k) { sim[k] = null; });
     try {
+      var rawStored = JSON.parse(localStorage.getItem(SIM_RAW_PREFIX + id) || 'null');
+      if (rawStored && typeof rawStored === 'object') sim.raw = rawStored;
       var d = JSON.parse(localStorage.getItem(SIM_PREFIX + id) || 'null');
       if (d) SIM_FIELDS.forEach(function (k) { if (d[k] !== undefined) sim[k] = d[k]; });
     } catch (e) { /* corrupt or unavailable — start empty */ }
@@ -465,6 +475,9 @@
       SIM_FIELDS.forEach(function (k) { out[k] = sim[k]; });
       localStorage.setItem(SIM_PREFIX + sim.lib, JSON.stringify(out));
     } catch (e) { /* storage unavailable — session-only */ }
+    try {
+      if (sim.raw) localStorage.setItem(SIM_RAW_PREFIX + sim.lib, JSON.stringify(sim.raw));
+    } catch (e) { /* no room for the raw files: SimBot gets them for this session only */ }
   }
 
   /* Take what a backup read found for the library it was read into. Only what
@@ -473,7 +486,11 @@
   function adoptSim(lib, bundle) {
     if (!bundle || lib !== state.library) return false;
     if (!state.sim || state.sim.lib !== lib) loadSimStore(lib);
-    ['spec', 'frames', 'curpos', 'taken', 'source', 'refpos'].forEach(function (k) { if (bundle[k]) state.sim[k] = bundle[k]; });
+    ['spec', 'frames', 'curpos', 'taken', 'source', 'refpos', 'refInfo'].forEach(function (k) { if (bundle[k]) state.sim[k] = bundle[k]; });
+    // numbers from a file are no longer a KCL read of the robot: the write needs a fresh read
+    if (bundle.refpos) state.sim.refFrom = null;
+    // what this read found of the data files, over what an earlier read left
+    if (bundle.raw) state.sim.raw = Object.assign({}, state.sim.raw || {}, bundle.raw);
     state.sim.rev++;
     saveSimStore();
     return true;
@@ -492,17 +509,17 @@
   }
 
   /* ---- reference position what-ifs ----
-   * The backup's numbers are never overwritten: an edit is kept beside them
-   * (sim.refEdits, by id) and laid over them; a position made up here lives in
-   * sim.refTyped. Neither reaches a robot. refRev tells the Path panel to run
-   * again; it is not stored. */
+   * The robot's (or backup's) numbers are never overwritten: an edit is kept
+   * beside them (sim.refEdits, by id) and laid over them; a position made up
+   * here lives in sim.refTyped. Neither reaches a robot until "Send to robot".
+   * refRev tells the Path panel to run again; it is not stored. */
   function refChanged() {
     state.sim.refRev = (state.sim.refRev || 0) + 1;
     saveSimStore();
     render();
   }
 
-  /* patch: {axis, field: 'value'|'tol'|'enabled', v} or {key: 'enabled'|'signal', v} */
+  /* patch: {axis, field: 'value'|'tol'|'enabled', v} or {key: 'enabled'|'signal'|'comment', v} */
   function patchRef(rp, p) {
     if (!state.sim) loadSimStore(state.library);
     var sim = state.sim;
@@ -510,13 +527,47 @@
       var t = (sim.refTyped || []).filter(function (x) { return x.id === rp.id; })[0];
       if (!t) return;
       if (p.axis !== undefined) t.axes[p.axis][p.field] = p.v; else t[p.key] = p.v;
+      if (p.key === 'comment') t.commentUninit = false;
     } else {
       var all = sim.refEdits = sim.refEdits || {};
       var e = all[rp.id] = all[rp.id] || { axes: [{}, {}, {}, {}, {}, {}] };
       if (p.axis !== undefined) e.axes[p.axis][p.field] = p.v; else e[p.key] = p.v;
-      if (SK.refNoop(sim, rp.id, e)) delete all[rp.id];   // back to the backup's numbers
+      if (SK.refNoop(sim, rp.id, e)) delete all[rp.id];   // back to the robot's / backup's numbers
     }
     refChanged();
+  }
+
+  /* Back to a slot's default: every angle and window 0, disabled, no DO, empty name. A what-if like
+   * any other edit; Write sends it. (A name once written cannot go back to Uninitialized, and the DO
+   * cannot change while the robot's copy is enabled: the bridge says so.) */
+  function clearRef(rp) {
+    if (state.refBusy) return;
+    if (!state.sim) loadSimStore(state.library);
+    var zero = function () { return [0, 1, 2, 3, 4, 5].map(function () { return { value: 0, tol: 0 }; }); };
+    if (rp.source === 'typed') {
+      var t = (state.sim.refTyped || []).filter(function (x) { return x.id === rp.id; })[0];
+      if (!t) return;
+      t.axes = zero().map(function (a) { a.enabled = true; return a; });
+      t.enabled = false; t.signal = 0; t.comment = ''; t.commentUninit = false;
+    } else {
+      var all = state.sim.refEdits = state.sim.refEdits || {};
+      all[rp.id] = { axes: zero(), enabled: false, signal: 0, comment: '' };
+      if (SK.refNoop(state.sim, rp.id, all[rp.id])) delete all[rp.id];
+    }
+    refChanged();
+    /* On a robot, Clear goes on to write it. A slot that is enabled there cannot have its DO changed,
+     * so it is switched off first (that write alone), the robot is read again, then the rest is written. */
+    var row = SK.refList(state.sim).filter(function (x) { return x.id === rp.id; })[0];
+    if (!row || !canWriteRef(row)) return;
+    var rest = function () {
+      var r2 = SK.refList(state.sim).filter(function (x) { return x.id === rp.id; })[0];
+      if (r2 && canWriteRef(r2)) writeRef(r2);
+    };
+    if (row.original && row.original.enabled) {
+      var was = refShape(row.original), off = refShape(row.original);
+      off.enabled = false;
+      writeRef(row, { before: was, after: off, keepEdit: true, next: rest });
+    } else writeRef(row);
   }
 
   function resetRef(rp) {
@@ -528,23 +579,13 @@
     refChanged();
   }
 
-  function teachRef(tol) {
-    var sim = state.sim, j = sim && sim.curpos && sim.curpos.joints;
-    if (!j) { toast('This library has no CURPOS.DG to teach from.'); return; }
-    if (!(tol > 0)) { toast('Give a tolerance in degrees first: there is no sensible default.'); return; }
-    var rp = SK.refTeach(sim, j, tol, 'new');
-    if (!rp) { toast('All 64 reference position slots are in use.'); return; }
-    sim.refTyped = (sim.refTyped || []).concat([rp]);
-    state.posSel = { kind: 'REF', id: rp.id };
-    refChanged();
-  }
-
   /* ---- reference positions on a robot, over KCL ----
    * Read: all 64 slots in one GET through the bridge, into this robot's own
-   * library (sim.refFrom says where and when). Write: one position, from a copy
-   * read that way; the bridge refuses unless the controller answers, no program
-   * is running and the slot is still that copy, saves the before-values, sends
-   * each change once and reads the slot back. The page asks first. */
+   * library (sim.refFrom says where and when, sim.refInfo what was found). Write:
+   * one position, from a copy read that way; the bridge refuses unless the
+   * controller answers, no program is running and the slot is still that copy,
+   * saves the before-values, sends each field once and reads the slot back. The
+   * page asks first and keeps the result on the position until dismissed. */
   function kclLibrary() { return !!(state.server && state.robot.ip && state.library === state.robot.ip); }
 
   function robotLabel() {
@@ -561,10 +602,12 @@
       if (state.library !== ip) return;
       if (!state.sim) loadSimStore(ip);
       state.sim.refpos = b.positions;
+      state.sim.refInfo = { source: 'KCL', slots: b.slots, untaught: b.untaught, unreadable: b.unreadable || [] };
       state.sim.refFrom = { ip: ip, at: new Date().toISOString(), via: 'KCL' };
+      state.refExcerpts = b.excerpts || {};      // what the controller said for a slot that would not parse
       state.refIgnore = b.ignoreTasks || [];     // the bridge's list, shown in the write's confirm box
       if (then) then();
-      toast(b.positions.length + ' reference positions read from ' + robotLabel() + '.', 3000);
+      toast(SK.refReadSummary(state.sim.refInfo, b.positions.filter(function (r) { return !r.unused; }).length) + ' — ' + robotLabel() + '.', 4000);
     }).catch(function (e) {
       toast('Could not read reference positions: ' + e.message, 8000);
     }).then(function () {
@@ -575,47 +618,310 @@
 
   function canWriteRef(rp) {
     var f = state.sim && state.sim.refFrom;
-    return kclLibrary() && !!f && f.ip === state.robot.ip && SK.refOrigin(rp) !== 'backup';
+    return kclLibrary() && !!f && f.ip === state.robot.ip && f.via === 'KCL' && (SK.refOrigin(rp) !== 'backup');
   }
 
-  function writeRef(rp) {
+  /* The DO numbers the library knows (IOSTATE.DG lists every point the robot has). */
+  var REF_MAX_DO = 9999;       // lib/kcl.js MAX_DO: the bridge's own ceiling
+  function maxDo() {
+    var m = 0;
+    ((state.extern && state.extern.io) || []).forEach(function (p) { if (p.type === 'DO' && p.index > m) m = p.index; });
+    return m || REF_MAX_DO;
+  }
+  var REF_COMMENT_OK = /^(?=.{0,32}$)(?:[A-Za-z0-9_.#\/()+:,-]+(?: [A-Za-z0-9_.#\/()+:,-]+)*)?$/;      // lib/kcl.js COMMENT_OK
+
+  /* What the page sends and shows for one position: the robot's untaught copy when there is no row. */
+  function refShape(x) {
+    return {
+      enabled: !!x.enabled,
+      axes: x.axes.map(function (a) { return { value: a.value, tol: a.tol === null || a.tol === undefined ? 0 : a.tol }; }),
+      signal: x.signal || 0, comment: x.comment || '', commentUninit: !!x.commentUninit
+    };
+  }
+  var REF_UNTAUGHT = { enabled: false, axes: [0, 1, 2, 3, 4, 5].map(function () { return { value: 0, tol: 0 }; }), signal: 0, comment: '', commentUninit: true };
+
+  /* What the page will not send, said before anything is asked. null when fine. */
+  function refRefusal(rp, before, after) {
+    if (rp.axes.some(function (a) { return a.enabled === false; })) return '"checked" off is a what-if only: the controller has no per-axis switch. Widen the window instead.';
+    if (after.signal !== before.signal) {
+      if (!Number.isInteger(after.signal) || after.signal < 0 || after.signal > maxDo()) return 'DO number: a whole number from 0 (none) to ' + maxDo() + (maxDo() === REF_MAX_DO ? '' : ' (the DOs this robot has)') + '.';
+      if (rp.signalType !== undefined && rp.signalType !== null && rp.signalType !== 2) return 'This slot’s output port type is ' + rp.signalType + ', not DO (2). That is not changed from here.';
+      if (before.enabled) return 'The DO cannot change while the position is enabled on the robot. Send it disabled first, then change the DO.';
+      var other = SK.refList(state.sim).filter(function (r) { return r.id !== rp.id && !SK.refIsUnused(r) && r.signal === after.signal && after.signal > 0; })[0];
+      if (other) return 'Reference position ' + other.id + ' already uses DO[' + after.signal + ']. Two positions on one DO fight over it.';
+    }
+    if (!after.commentUninit && after.comment !== before.comment && !REF_COMMENT_OK.test(after.comment)) return 'Name: up to 32 characters from letters, digits, single spaces and - _ . # / ( ) + : , — no quotes, no space at either end, no two spaces in a row. Nothing is stripped for you.';
+    if (after.enabled && after.axes.every(function (a) { return a.tol === 0; })) return 'Every window is 0: an enabled position needs a window on at least one axis.';
+    var lim = after.enabled ? SK.refAxisLimits(state.sim) : null;
+    if (lim) {
+      for (var i = 0; i < 6; i++) {
+        if (after.axes[i].value < lim[i][0] - 0.01 || after.axes[i].value > lim[i][1] + 0.01) {
+          return 'J' + (i + 1) + ' angle ' + fmtDeg(after.axes[i].value) + '° is outside the axis travel (' + fmtDeg(lim[i][0]) + ' to ' + fmtDeg(lim[i][1]) + '°): the window could never be met. Fix it or leave the position disabled.';
+        }
+      }
+    }
+    return null;
+  }
+
+  /* The slot's result stays where it was made until dismissed: a partial one is
+   * the one a toast would lose. */
+  function refResultOf(id) { return state.refResult && state.refResult.slot === id ? state.refResult : null; }
+
+  function writeRef(rp, over) {
     if (!canWriteRef(rp) || state.refBusy) return;
-    var copy = function (x) { return { enabled: !!x.enabled, axes: x.axes.map(function (a) { return { value: a.value, tol: a.tol }; }) }; };
-    var base = rp.original || null;                  // an edit: the robot's copy; a made-up one: an untaught slot
-    var before = base ? copy(base) : { enabled: false, axes: [0, 1, 2, 3, 4, 5].map(function () { return { value: 0, tol: 0 }; }) };
-    var after = copy(rp);
-    if (rp.axes.some(function (a) { return a.enabled === false; })) { toast('"checked" off is a what-if only: the controller has no per-axis switch. Widen the window instead.', 7000); return; }
-    if ((base ? base.signal : 0) !== (rp.signal || 0) && (base || rp.signal)) { toast('The DO number is not something this app writes. Put it back, or change it on the pendant.', 7000); return; }
-    var lines = [];
-    after.axes.forEach(function (a, i) {
-      var b = before.axes[i];
-      if (Math.abs(a.value - b.value) > 0.0005) lines.push('J' + (i + 1) + ' angle   ' + fmtDeg(b.value) + ' \u2192 ' + fmtDeg(a.value) + '\u00b0');
-      if (Math.abs(a.tol - b.tol) > 0.0005) lines.push('J' + (i + 1) + ' window  \u00b1' + fmtDeg(b.tol) + ' \u2192 \u00b1' + fmtDeg(a.tol) + '\u00b0');
+    state.refBusy = true;                      // no second click while the bridge is asked
+    bridgeNow().then(function () { return null; }, function () { return 'The bridge did not answer, so nothing was sent.'; }).then(function (down) {
+      state.refBusy = false;
+      var staleNow = down || staleRefusal('/api/robot/refpos/write');
+      if (staleNow) { state.refResult = { slot: rp.id, kind: 'refused', text: staleNow }; render(); return; }   // before asking, not after
+      writeRefAsk(rp, over);
     });
-    if (after.enabled !== before.enabled) lines.push('enabled  ' + (before.enabled ? 'yes' : 'no') + ' \u2192 ' + (after.enabled ? 'yes' : 'no') + '   (not yet tried on a real controller)');
-    if (!lines.length) { toast('Nothing differs from the robot\u2019s copy.'); return; }
-    if (!confirm('Write reference position ' + rp.id + (rp.comment ? ' "' + rp.comment + '"' : '') + ' on ' + robotLabel() + '\n\n    ' + lines.join('\n    ') +
-        '\n\nThe window decides when ' + (rp.signal ? 'DO[' + rp.signal + ']' : 'its output') + ' turns ON, and interlocks read that.' +
-        '\nEach change is sent once and never retried. The slot\u2019s current values are saved first. ' + (state.refIgnore && state.refIgnore.length ? 'Refused if a program is running (not counted: ' + state.refIgnore.join(', ') + ', named in the bridge settings)' : 'Refused if a program is running') + ', or if the slot is no longer the copy shown here.')) return;
+  }
+
+  /* over (Clear on an enabled slot): {before, after} to send instead of the row's own, keepEdit so the
+   * what-if survives, and next(), run after the robot has been read again if this step went through. */
+  function writeRefAsk(rp, over) {
+    var base = rp.original || null;
+    var before = over ? over.before : refShape(base || REF_UNTAUGHT), after = over ? over.after : refShape(rp);
+    var stepOk = false;
+    var bad = refRefusal(rp, before, after);
+    if (bad) { state.refResult = { slot: rp.id, kind: 'refused', text: bad }; render(); return; }
+
+    /* No confirm box (Brian, 2026-12-01: the write is tested and works). What stands in its place:
+     * every refusal above and in the bridge, the saved before-values, each field sent once, and the
+     * result panel listing exactly what was written, with was/is, until it is dismissed. */
+    var changed = after.axes.some(function (a, i) { return Math.abs(a.value - before.axes[i].value) > 0.0005 || Math.abs(a.tol - before.axes[i].tol) > 0.0005; }) ||
+      after.signal !== before.signal || after.enabled !== before.enabled ||
+      (!after.commentUninit && (after.comment !== before.comment || before.commentUninit));
+    if (!changed) { toast('Nothing differs from the robot’s copy.'); return; }
+
     state.refBusy = true;
+    state.refResult = null;
     render();
-    postJSON('/api/robot/refpos/write', {
-      ip: state.robot.ip, slot: rp.id, before: before, after: after,
-      user: state.robot.ftpUser || undefined, pass: state.robot.ftpPass || undefined
-    }).then(function (b) {
-      if (!b.ok) throw Object.assign(new Error(b.error || 'the controller did not take the change'), { sent: b.sentAny });
-      // the robot now holds it: the edit is no longer a what-if
-      if (state.sim.refEdits) delete state.sim.refEdits[rp.id];
-      state.sim.refTyped = (state.sim.refTyped || []).filter(function (x) { return x.id !== rp.id; });
-      toast('Reference position ' + rp.id + ' written to ' + robotLabel() + ' and read back.' + (b.ignoredTasks && b.ignoredTasks.length ? ' (' + b.ignoredTasks.join(', ') + ' was running and is not counted.)' : '') + ' Before-values: ' + b.snapshot, 9000);
-      return true;
+    var failed = staleRefusal('/api/robot/refpos/write');
+    var send = failed ? Promise.reject(new Error(failed)) : fetch('/api/robot/refpos/write', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ip: state.robot.ip, slot: rp.id, before: before, after: after, user: state.robot.ftpUser || undefined, pass: state.robot.ftpPass || undefined })
+    }).then(function (r) {
+      return bridgeJSON(r).then(function (b) {
+        // an answer with neither a verdict nor a reason is not an answer: what reached the robot is unknown
+        if (b.ok === undefined && !b.error) throw Object.assign(new Error('the bridge answered with HTTP ' + r.status + ' and no result'), { unknown: true });
+        return b;
+      });
+    }, function (e) { throw Object.assign(new Error('the bridge did not answer: ' + (e && e.message || 'the connection failed')), { unknown: true }); });
+    send.then(function (b) {
+      var res = { slot: rp.id, kind: b.ok ? 'ok' : (b.sentAny ? 'partial' : 'refused'), body: b, before: before, after: after, at: new Date().toISOString() };
+      res.text = b.error || (b.ok ? 'written and read back' : 'the controller did not take the change');
+      state.refResult = res;
+      stepOk = !!b.ok;
+      if (b.ok && !(over && over.keepEdit)) {
+        // the robot now holds it: the edit is no longer a what-if
+        if (state.sim.refEdits) delete state.sim.refEdits[rp.id];
+        state.sim.refTyped = (state.sim.refTyped || []).filter(function (x) { return x.id !== rp.id; });
+      }
+      return !!b.sentAny || !!b.ok;
     }).catch(function (e) {
-      toast((e.sent ? 'Sent, but not cleanly: ' : 'Not written: ') + e.message, 12000);
-      return !!e.sent;                               // something may have changed on the robot
+      if (e && e.unknown) {
+        // the request went out and nothing came back: some set vars may have reached the robot
+        state.refResult = { slot: rp.id, kind: 'unknown', at: new Date().toISOString(),
+          text: 'Outcome unknown: ' + e.message + '. The request may have reached the robot, so some fields may already have been written. If it did, the before-values were saved first, in the pre-refpos folder of the bridge\'s data folder (backups\\pre-refpos, file ' + String(state.robot.ip).replace(/[:.]/g, '-') + '_slot' + String(rp.id).padStart(2, '0') + '_<time>.json). The robot\'s reference positions are being read again: check slot ' + rp.id + ' before sending anything else.' };
+        return true;                             // read it back: the page must not go on believing its old copy
+      }
+      state.refResult = { slot: rp.id, kind: 'refused', text: e.message };
+      return false;
     }).then(function (reread) {
       state.refBusy = false;
-      if (reread) readRefFromRobot(); else refChanged();
+      if (reread) readRefFromRobot(stepOk && over && over.next ? function () { setTimeout(over.next, 0); } : undefined); else refChanged();
     });
+  }
+
+  /* ---- the SimBot window (slice 6) ----
+   * SimBot is its own app, kept elsewhere (it is not shipped here); this opens its
+   * screen (SimBot.html) in a window of its own, loaded with the active library
+   * and kept in step with it. Under the bridge the file is served at
+   * /simbot/SimBot.html from wherever the bridge finds it (settings.json "simbot",
+   * env FANUCSTUDIO_SIMBOT, else the sibling checkout); off the bridge it is opened
+   * as a file URL from the path kept in this browser. Window to window, so it works from file:// and from
+   * the bridge alike, with no request to any robot:
+   *   SimBot  -> {type:'simbot.ready', v:1}                  once it has loaded
+   *   here    -> {type:'simbot.workspace', v:1, workspace}   the whole library
+   *   here    -> {type:'simbot.files', v:1, files, removed}   only what changed
+   * Messages are acted on only when their source is the window opened here. A
+   * second click on the button focuses it; nothing is sent while it is closed. */
+  var SIMBOT_NAME = 'fanucstudio-simbot', SIMBOT_PATH_KEY = 'fanuc-tp-studio.simbotpath.v1', SIMBOT_WAIT_MS = 6000;
+  var simbot = { win: null, ready: false, lib: null, sent: {}, timer: 0, wait: 0 };
+  var simbotWhere = { found: null, path: '', source: '' };      // what the bridge says (under the bridge only)
+
+  function simbotTarget() { return location.protocol === 'file:' ? '*' : location.origin; }
+
+  function simbotOpen() {
+    if (simbot.win && simbot.win.closed) { simbot.win = null; simbot.ready = false; clearTimeout(simbot.timer); clearTimeout(simbot.wait); }
+    return !!simbot.win;
+  }
+
+  /* The active library as SimBot's workspace: every program (the editor's unsaved
+   * text where there is some) and the data files kept for it. */
+  function simbotWorkspace() {
+    var sim = state.sim && state.sim.lib === state.library ? state.sim : null;
+    return SK.buildWorkspace({
+      name: libLabel(state.library), programs: state.programs, drafts: state.editDrafts,
+      raw: sim && sim.raw, refpos: sim && sim.refpos
+    });
+  }
+
+  function simbotSendFull() {
+    if (!simbotOpen() || !simbot.ready) return;
+    var ws = simbotWorkspace(), prev = simbot.sent;
+    simbot.lib = state.library;
+    simbot.sent = ws.files;
+    if (!Object.keys(ws.files).length) {
+      // SimBot refuses a workspace with no files, so an empty library is sent as
+      // the removal of everything it was last sent
+      var gone = Object.keys(prev);
+      if (gone.length) simbot.win.postMessage({ type: 'simbot.files', v: 1, files: {}, removed: gone }, simbotTarget());
+      return;
+    }
+    simbot.win.postMessage({ type: 'simbot.workspace', v: 1, workspace: ws }, simbotTarget());
+  }
+
+  /* A different library is sent whole; the same one, only the files that differ
+   * from what SimBot was last sent. */
+  function simbotSyncNow() {
+    simbot.timer = 0;
+    if (!simbotOpen() || !simbot.ready) return;
+    if (simbot.lib !== state.library) { simbotSendFull(); return; }
+    var ws = simbotWorkspace(), d = SK.filesDelta(simbot.sent, ws.files);
+    if (d.empty) return;
+    simbot.sent = ws.files;
+    simbot.win.postMessage({ type: 'simbot.files', v: 1, files: d.files, removed: d.removed }, simbotTarget());
+  }
+
+  /* Debounced: typing in the editor must not send a message per key. */
+  function simbotSchedule() {
+    if (!SK || !simbotOpen() || !simbot.ready) return;
+    clearTimeout(simbot.timer);
+    simbot.timer = setTimeout(simbotSyncNow, 800);
+  }
+
+  /* A Windows path as a file URL (off the bridge, a page can only open a file by its URL). */
+  function simbotFileUrl(pth) {
+    var t = String(pth).replace(/\\/g, '/');
+    if (/^\/\//.test(t)) return 'file:' + encodeURI(t);                      // \\server\share
+    return 'file:///' + t.replace(/^\/+/, '').split('/').map(function (seg, i) { return i === 0 && /^[A-Za-z]:$/.test(seg) ? seg : encodeURIComponent(seg); }).join('/');
+  }
+
+  function simbotStoredPath() { try { return localStorage.getItem(SIMBOT_PATH_KEY) || ''; } catch (e) { return ''; } }
+
+  /* Ask the bridge where SimBot is (so the click can open it at once: a window
+   * opened after an async wait is a popup a browser may block). */
+  function simbotRefresh() {
+    if (!state.server) return Promise.resolve();
+    return api('/api/simbot').then(function (b) { simbotWhere = b; }, function () { /* an older bridge has no such route */ });
+  }
+
+  /* Not found: say where it was looked for and ask for the real path. Under the
+   * bridge the answer is saved by the bridge (which checks it); off the bridge it
+   * is kept in this browser. Nothing else is tried or fetched. */
+  function simbotAsk(tried) {
+    var ans = window.prompt('SimBot was not found at\n' + (tried || '(unknown)') + '\n\nFull path to SimBot.html (the file SimBot\u2019s build writes):', '');
+    if (ans === null) return;
+    ans = ans.trim().replace(/^"(.*)"$/, '$1');
+    if (!ans) return;
+    if (state.server) {
+      postJSON('/api/simbot/path', { path: ans }).then(function (b) {
+        simbotWhere = b;
+        toast('SimBot found at ' + b.path + (b.overriddenByEnv ? ' (saved, but FANUCSTUDIO_SIMBOT overrides it)' : ' and remembered') + ' — click SimBot again.', 7000);
+      }).catch(function (e) { toast('Not saved: ' + e.message, 8000); });
+    } else if (!/SimBot\.html$/i.test(ans) || !/^([A-Za-z]:[\\/]|\\\\|\/)/.test(ans)) {
+      toast('Give the full path, ending in SimBot.html.', 6000);
+    } else {
+      try { localStorage.setItem(SIMBOT_PATH_KEY, ans); toast('Remembered in this browser — click SimBot again.', 5000); } catch (e) { toast('This browser would not remember it.'); }
+    }
+  }
+
+  /* The window opened but never said "ready": either there is no SimBot at that
+   * address, or it is an older build without the listener, which would otherwise
+   * be an empty window with no explanation. */
+  function simbotNoAnswer(w, url) {
+    if (simbot.win !== w || simbot.ready || !simbotOpen()) return;
+    var tooOld = 'This SimBot is too old to load the library automatically: it never said ready. Rebuild it (node tools/build.mjs in the SimBot folder), then click SimBot again.';
+    if (state.server) {
+      simbotRefresh().then(function () {
+        if (simbotWhere.found === false) { toast('SimBot.html is not at ' + simbotWhere.path + '.', 6000); simbotAsk(simbotWhere.path); }
+        else toast(tooOld, 12000);
+      });
+    } else {
+      toast('SimBot did not answer from ' + url + '. If that window shows an error, the file is not there; if it is an older build: rebuild it (node tools/build.mjs in the SimBot folder).', 12000);
+      if (window.confirm('SimBot did not answer from\n' + url + '\n\nIf that is not where SimBot.html is, enter its real path now?')) simbotAsk(url);
+    }
+  }
+
+  function simbotLaunch() {
+    if (!SK || !Object.keys(state.programs).length) return;
+    if (simbotOpen()) {
+      try { simbot.win.focus(); } catch (e) { /* a window we cannot focus is still open */ }
+      simbotSchedule();
+      return;
+    }
+    var url;
+    if (state.server) {
+      simbotRefresh();                                              // for the next click; this one uses what is known
+      if (simbotWhere.found === false) { simbotAsk(simbotWhere.path); return; }
+      url = '/simbot/SimBot.html';
+    } else {
+      var kept = simbotStoredPath();
+      url = kept ? simbotFileUrl(kept) : new URL('../SimBot/SimBot.html', location.href).href;    // the sibling checkout, unverifiable off the bridge
+    }
+    var w = window.open(url, SIMBOT_NAME);
+    if (!w) { toast('The browser blocked the SimBot window — allow pop-ups for this page and click again.', 7000); return; }
+    simbot = { win: w, ready: false, lib: null, sent: {}, timer: 0, wait: setTimeout(function () { simbotNoAnswer(w, url); }, SIMBOT_WAIT_MS) };
+    var raw = (state.sim && state.sim.lib === state.library && state.sim.raw) || {};
+    var missing = ['SYMOTN.VA', 'FRAME.DG', 'POSREG.VA', 'NUMREG.VA'].filter(function (n) { return !raw[n]; });
+    if (missing.length) toast('SimBot opens with this library\u2019s programs, but this library has no ' + missing.join(', ') + (kclLibrary() ? ' yet — Live tab, “Read model from robot”.' : ' — open a backup folder that has them.'), 8000);
+  }
+
+  function updateSimbotButton() {
+    var b = document.getElementById('btn-simbot');
+    if (!b) return;
+    var ok = !!SK && Object.keys(state.programs).length > 0;
+    b.disabled = !ok;
+    b.title = ok ? 'Open SimBot with this library loaded, and keep it in step' : 'Open SimBot with this library loaded (needs a program in it)';
+  }
+
+  window.addEventListener('message', function (e) {
+    if (!simbot.win || e.source !== simbot.win) return;                       // only the window opened here
+    if (location.protocol !== 'file:' && e.origin !== location.origin) return;
+    var d = e.data;
+    if (!d || typeof d !== 'object' || d.v !== 1 || typeof d.type !== 'string') return;
+    if (d.type === 'simbot.ready') { simbot.ready = true; clearTimeout(simbot.wait); simbotSendFull(); }
+    else if (d.type === 'simbot.refpos') simbotRefpos(d);
+  });
+
+  /* A reference position built in SimBot. Text from another window: checked with
+   * the rules of a hand edit, and then only ever a what-if here (an edit of its
+   * slot, or a made-up position), selected on the Positions tab. Nothing reaches
+   * a robot: sending it is the same "Send to robot…" with every check. */
+  function simbotRefpos(d) {
+    var why = null;
+    if (!SK || !state.library) why = 'no library is open';
+    var v = why ? null : SK.refValidatePosition(d.position, { maxDo: maxDo() });
+    if (v && !v.ok) why = v.error;
+    var made = null;
+    if (!why) {
+      if (!state.sim || state.sim.lib !== state.library) loadSimStore(state.library);
+      made = SK.refFromBuilder(state.sim, v.position);
+      if (!made) why = 'slot ' + v.position.id + ' could not be read from the robot, so it may hold anything';
+    }
+    if (why) { toast('SimBot sent a reference position that was refused: ' + why + '. Nothing was changed.', 9000); return; }
+    var sim = state.sim, pos = v.position;
+    SK.refStore(sim, made);
+    state.tab = 'positions';
+    state.posSel = { kind: 'REF', id: pos.id };
+    state.refResult = null;
+    refChanged();
+    try { window.focus(); } catch (e) { /* the browser decides */ }
+    toast('Reference position ' + pos.id + ' from SimBot: a what-if here' + (made.overTaught ? ' (it changes taught slot ' + pos.id + '’s numbers, shown as edited)' : '') +
+      '. Nothing was sent to a robot; Send to robot… in its editor does that, with every check.', 9000);
   }
 
   function setSimModel(key) {
@@ -709,6 +1015,9 @@
       var simStored = localStorage.getItem(SIM_PREFIX + id);
       if (simStored !== null) localStorage.setItem(SIM_PREFIX + next, simStored);
       localStorage.removeItem(SIM_PREFIX + id);
+      var rawKept = localStorage.getItem(SIM_RAW_PREFIX + id);
+      if (rawKept !== null) localStorage.setItem(SIM_RAW_PREFIX + next, rawKept);
+      localStorage.removeItem(SIM_RAW_PREFIX + id);
     } catch (e) { /* storage unavailable */ }
     if (state.library === id) {
       state.library = next;
@@ -730,6 +1039,7 @@
       localStorage.removeItem(libStoreKey(id));
       localStorage.removeItem(viewKey(id));
       localStorage.removeItem(SIM_PREFIX + id);
+      localStorage.removeItem(SIM_RAW_PREFIX + id);
     } catch (e) { /* storage unavailable */ }
     setLibDir(id, null);
   }
@@ -1109,6 +1419,7 @@
   function bridgeJSON(r) {
     return r.json().catch(function () { return {}; }).then(function (b) {
       if (r.status === 404 && b.error === 'unknown API route') throw new Error(STALE_BRIDGE);
+      if (r.status === 409 && b.stale) noteBridgeBuild({ ok: true, build: state.bridgeBuild, stale: true, staleFiles: b.staleFiles });
       return b;
     });
   }
@@ -1125,6 +1436,8 @@
   }
 
   function postJSON(pathname, body) {
+    var stale = staleRefusal(pathname);
+    if (stale) return Promise.reject(new Error(stale));
     return fetch(pathname, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -1147,6 +1460,7 @@
         noteRelease(b);
         renderConnect();
         if (state.server) {
+          simbotRefresh();
           loadKnownRobots();
           loadSubnets();
           loadBackupHome();
@@ -1193,7 +1507,42 @@
    * (ZIP, git) show nothing here. */
   var release = { info: null, me: null, watch: null, restarting: false, uninstalling: false, gone: false };
 
+  /* The bridge reads its code once, at start; the page it serves is read fresh.
+   * After an update the two can differ, and a page that expects a newer bridge
+   * gets answers from an older one (an empty reference-position read looked
+   * exactly like "none taught"). A build that differs is shown in the header
+   * for good, and nothing that changes a robot is sent until they match. */
+  function noteBridgeBuild(b) {
+    var page = window.FANUC_STUDIO_BUILD || null;
+    if (b && b.ok) state.bridgeBuild = b.build || null;
+    var files = b && b.ok && b.stale && Array.isArray(b.staleFiles) ? b.staleFiles.slice(0, 6) : null;
+    var old = b && b.ok && page && b.build !== page;
+    state.staleBridge = files || old ? { bridge: b.build || null, page: page, files: files } : null;
+    var el = document.getElementById('stale-bridge');
+    if (!el) return;
+    var s = state.staleBridge;
+    el.hidden = !s;
+    el.textContent = !s ? '' : s.files ? 'bridge files changed on disk (' + s.files.join(', ') + ') since it started — restart the bridge'
+      : 'bridge is ' + (s.bridge || 'older (no build)') + ', page is ' + s.page + ' — restart the bridge';
+    el.title = s ? 'The bridge is running older code than is on disk. Robot writes are refused until it is restarted (close the Start FanucStudio window and start it again).' : '';
+  }
+
+  /* The bridge's answer right now, not the one from page load. */
+  function bridgeNow() {
+    return fetch('/api/ping', { cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (b) { noteBridgeBuild(b); return b; });
+  }
+
+  /* Routes that change a robot (server.js ROBOT_WRITE): refused while the bridge is stale. */
+  var ROBOT_WRITE_PAGE = /^\/api\/robot\/(upload|delete|comment|regvalue|refpos\/write)$/;
+  function staleRefusal(pathname) {
+    var s = state.staleBridge;
+    if (!s || !ROBOT_WRITE_PAGE.test(String(pathname).split('?')[0])) return null;
+    return s.files ? 'Nothing was sent: the bridge\'s own files changed on disk since it started (' + s.files.join(', ') + '). Restart the bridge, then refresh.'
+      : 'Nothing was sent: the bridge is ' + (s.bridge || 'older') + ' and this page is ' + s.page + '. Restart the bridge, then refresh.';
+  }
+
   function noteRelease(b) {
+    noteBridgeBuild(b);
     if (!b || !b.ok) return;
     release.me = b.me || null;
     release.info = b.release || null;
@@ -1854,7 +2203,8 @@
   /* A robot read finished. The Robot tab rebuilds; anywhere else only the
    * data sidebar repaints — a full render() would rebuild an open editor. */
   function robotDataLoaded() {
-    if (state.tab === 'robot') render();
+    // the Registers & I/O tab shows this data itself: it has to repaint when a read lands
+    if (state.tab === 'robot' || state.tab === 'data') render();
     else renderDataSide();
   }
 
@@ -2172,6 +2522,8 @@
   function sendToRobot(name, content, onDone, opts) {
     var ip = state.robot.ip;
     var baseline = opts && opts.baseline;
+    var stale = staleRefusal('/api/robot/upload');
+    if (stale) { state.upload = { ok: false, name: name + '.LS', error: stale }; onDone(state.upload); return; }
     fetch('/api/robot/upload', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -2233,6 +2585,8 @@
       'Type ' + name + ' to confirm:', '');
     if (typed === null) return;
     if (typed.trim().toUpperCase() !== name.toUpperCase()) { toast('Name did not match — nothing deleted.'); return; }
+    var stale = staleRefusal('/api/robot/delete');
+    if (stale) { toast(stale, 9000); return; }
     fetch('/api/robot/delete', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -2990,6 +3344,8 @@
     renderPane();
     renderDataSide();
     saveViewState();   // a refresh reopens exactly this view
+    updateSimbotButton();
+    simbotSchedule();  // a save, import, delete or library switch reaches an open SimBot
   }
 
   /* Library filter: whitespace-separated words are ANDed, each matched as a
@@ -5385,6 +5741,7 @@
       paintDocTabs();                  // the tab colours the moment it differs
       acUpdate();
       if (opts.onEdit) opts.onEdit();
+      simbotSchedule();                // the unsaved text is what SimBot should run
       if (repaintQueued) return;
       repaintQueued = true;
       requestAnimationFrame(function () { repaintQueued = false; paint(); });
@@ -7768,7 +8125,7 @@
     if (!SK.status().key) {
       box.appendChild(h('p', { class: 'muted', text: 'No robot model for this library yet.' }));
       box.appendChild(h('button', { class: 'btn subtle', text: state.simReading ? 'Reading…' : 'Read model from robot',
-        title: 'Read SYMOTN.VA and FRAME.DG from ' + state.robot.ip + ' (read only). Or pick a model on the Positions tab.', onclick: simReadFromRobot }));
+        title: 'Read SYMOTN.VA, FRAME.DG, CURPOS.DG, POSREG.VA and NUMREG.VA from ' + state.robot.ip + ' (read only). Or pick a model on the Positions tab.', onclick: simReadFromRobot }));
       return box;
     }
     var lg = SK.liveGeometry(d.cur, state.sim);
@@ -7788,7 +8145,7 @@
    * really driving: which are ON, and whether the geometry and the DO agree. */
   function liveRefs(d) {
     if (!d.io || d.io.error || !d.cur || !d.cur.joints) return null;
-    var pred = SK.refPredict(SK.refList(state.sim), d.cur.joints, d.io);
+    var pred = SK.refPredict(SK.refLive(SK.refList(state.sim)), d.cur.joints, d.io);
     var judged = pred.filter(function (x) { return x.agree !== null; }), bad = judged.filter(function (x) { return !x.agree; });
     var on = pred.filter(function (x) { return x.on || x.real; });
     var row = h('div', { class: 'live-refs sim-joints' });
@@ -7838,7 +8195,7 @@
     if (!SK || !state.server || !ip || lib !== ip || state.simReading) return;
     state.simReading = true;
     render();
-    SK.readBundle([{ name: 'SYMOTN.VA' }, { name: 'FRAME.DG' }, { name: 'CURPOS.DG' }], function (f) {
+    SK.readBundle([{ name: 'SYMOTN.VA' }, { name: 'FRAME.DG' }, { name: 'CURPOS.DG' }, { name: 'POSREG.VA' }, { name: 'NUMREG.VA' }], function (f) {
       return liveFile(ip, f.name).then(function (b) { return b.content; });
     }, 'robot ' + ip).then(function (b) {
       state.simReading = false;
@@ -7867,7 +8224,7 @@
     var run = SK.runPath({ programs: state.programs, entry: name, draft: draft, extern: state.extern, sim: state.sim, signals: ps.signals });
     run.bad = ps.bad;
     // where each reference position's output is ON along this run
-    run.refs = run.error ? [] : SK.refWatch(run, SK.refList(state.sim));
+    run.refs = run.error ? [] : SK.refWatch(run, SK.refLive(SK.refList(state.sim)));
     run.draft = draft !== null;
     pathCache = { key: key, text: draft, run: run };
     return run;
@@ -8119,7 +8476,14 @@
       tbl.appendChild(tr);
     });
     pane.appendChild(h('div', { class: 'table-wrap' }, [tbl]));
-    pane.appendChild(h('p', { class: 'muted', text: 'Each PR is judged from the value saved in POSREG.VA, under the UFRAME/UTOOL the program has selected at the move. Pick another pair on the Registers & I/O tab.' }));
+  }
+
+  /* Tables on the left, the selection's arm on the right and held there while the tables scroll, so
+   * picking a PR, then a P, then a reference position does not move it. Returns the left column. */
+  function positionColumns(pane, view) {
+    var left = h('div', { class: 'pos-left' });
+    pane.appendChild(h('div', { class: 'pos-cols' + (view ? '' : ' pos-solo') }, [left, view ? h('div', { class: 'pos-right' }, [view]) : null]));
+    return left;
   }
 
   function renderPositions(pane) {
@@ -8130,9 +8494,8 @@
       pane.appendChild(h('div', { class: 'code-toolbar' }, [h('span', { class: 'title', text: 'Positions' }), h('span', { class: 'muted', text: 'no program selected' })]));
       pane.appendChild(simBar());
       var rs = state.posSel && state.posSel.kind === 'REF' && SK.refList(state.sim).some(function (r) { return r.id === state.posSel.id; }) ? state.posSel : null;
-      var rv = selectionView(rs);
-      if (rv) pane.appendChild(rv);
-      refSection(pane, rs);
+      var cols0 = positionColumns(pane, selectionView(rs));
+      refSection(cols0, rs);
       return;
     }
     var tally = { warn: 0 };
@@ -8157,16 +8520,16 @@
     // PRs lead: the shop teaches into PR[n], so a P is only drawn when nothing else is there or it was clicked
     if (!sel && prRows.length) sel = { kind: 'PR', n: prRows[0].rep.n, row: prRows[0].ri };
     if (!sel && p.parsed.positions.length) sel = { kind: 'P', prog: p.parsed.name, id: p.parsed.positions[0].id };
-    var sv = selectionView(sel);
-    if (sv) pane.appendChild(sv);
-    if (SK) prSection(pane, p, prRows, sel);
+    // the arm always stands in the same place, to the right of the tables, whichever kind of position is picked
+    var left = positionColumns(pane, selectionView(sel));
+    if (SK) prSection(left, p, prRows, sel);
     if (!p.parsed.positions.length) {
       if (!prRows.length && !p.parsed.lines.some(function (l) { return l.motion && /\bPR\s*\[/.test(l.text); }))
-        pane.appendChild(h('p', { class: 'muted', text: 'No moves to position registers, and no /POS points.' }));
-      if (SK) refSection(pane, sel);
+        left.appendChild(h('p', { class: 'muted', text: 'No moves to position registers, and no /POS points.' }));
+      if (SK) refSection(left, sel);
       return;
     }
-    pane.appendChild(h('h3', { class: 'pos-prhead', text: 'Taught points (/POS)' }));
+    left.appendChild(h('h3', { class: 'pos-prhead', text: 'Taught points (/POS)' }));
     var wrap = h('div', { class: 'table-wrap' });
     var tbl = h('table', { class: 'pos-table' });
     var head = h('tr');
@@ -8200,116 +8563,334 @@
       });
     });
     wrap.appendChild(tbl);
-    pane.appendChild(wrap);
-    pane.appendChild(h('p', { class: 'muted', text: 'Cartesian values in mm / deg in the position’s user frame (UF). Joint-format rows show axis angles J1–J6. Reach is the robot model’s answer for the taught configuration and travel limits: a position it cannot reach, or can only reach past a limit, is refused by the controller.' }));
-    if (SK) refSection(pane, sel);
+    left.appendChild(wrap);
+    left.appendChild(h('p', { class: 'muted', text: 'Cartesian values in mm / deg in the position’s user frame (UF). Joint-format rows show axis angles J1–J6. Reach is the robot model’s answer for the taught configuration and travel limits: a position it cannot reach, or can only reach past a limit, is refused by the controller.' }));
+    if (SK) refSection(left, sel);
   }
 
   /* ---- reference positions (Positions tab) ----
-   * Per library, from the backup's SYSTEM.VA: the window on each axis, whether
-   * the robot's own DO agrees with where the backup's arm stood, which program
-   * lines write the same DO, and what-if edits (kept beside the backup's numbers,
-   * marked as yours, never sent anywhere). */
-  function refSection(pane, sel) {
-    var sim = state.sim, list = SK.refList(sim);
+   * Per library, from the backup's SYSTEM.VA or a KCL read of the robot: every slot
+   * (taught or unused), the window on each axis, whether the robot's own DO agrees
+   * with where the arm stood, which program lines write the same DO, and what-if
+   * edits (kept beside the read numbers, marked as yours, sent only on request). */
+  function refSection(host, sel) {
+    var pane = h('div', { class: 'ref-left' });
+    var sim = state.sim, all = SK.refList(sim), info = sim && sim.refInfo;
+    var live = SK.refLive(all), unused = all.filter(SK.refIsUnused);
+    var fromRobot = !!(sim && sim.refFrom && sim.refFrom.ip === state.robot.ip && kclLibrary());
     pane.appendChild(h('h3', { class: 'pos-prhead', text: 'Reference positions' }));
+    pane.appendChild(h('div', { class: 'ref-new' }, [
+      refBtn('Import from backup…', null, 'Pull reference positions out of another robot’s backup folder (its SYSTEM.VA) as what-ifs here; nothing is sent to a robot', refImportPick),
+      h('span', { class: 'muted', text: 'pick the backup folder: it needs SYSTEM.VA, and SYMOTN.VA lets it check the robot' })
+    ]));
+    if (state.refImport) pane.appendChild(refImportPanel());
     if (kclLibrary()) {
-      var from = state.sim && state.sim.refFrom;
+      var from = sim && sim.refFrom;
       pane.appendChild(h('div', { class: 'ref-new' }, [
-        refBtn('Read from robot (KCL)', state.refBusy ? 'Reading…' : null, 'Read every reference position from ' + robotLabel() + ' over KCL (read only)', function () { readRefFromRobot(); }),
+        refBtn('Read', state.refBusy ? 'Reading…' : null, 'Read every reference position from ' + robotLabel() + ' over KCL (read only)', function () { readRefFromRobot(); }),
         h('span', { class: 'muted', text: from && from.ip === state.robot.ip ? 'read ' + new Date(from.at).toLocaleString() + ' from this robot' : 'not read from this robot yet' })
       ]));
     }
-    if (!list.length) {
+    // what a read found, in its own counts: slots seen, never taught, could not be parsed
+    if (info && info.slots) {
+      var taughtN = ((sim.refpos || []).filter(function (r) { return !r.unused; })).length;
+      var bad = info.unreadable || [];
+      // only when something needs saying: slots that would not parse, or nothing taught at all
+      if (bad.length || !taughtN) pane.appendChild(h('p', { class: bad.length ? 'sim-problem' : 'muted', text: SK.refReadSummary(info, taughtN) + (info.source === 'KCL' ? '' : ' (from the backup’s SYSTEM.VA)') }));
+      if (bad.length && state.refExcerpts) {
+        var ex = h('details', { class: 'ref-excerpts' }, [h('summary', { class: 'muted', text: 'what the controller said for those slots' })]);
+        bad.slice(0, 4).forEach(function (n) {
+          if (state.refExcerpts[n]) ex.appendChild(h('pre', { class: 'mono', text: 'slot ' + n + ':\n' + String(state.refExcerpts[n]).slice(0, 600) }));
+        });
+        pane.appendChild(ex);
+      }
+    } else if (!all.length) {
       pane.appendChild(h('p', { class: 'muted', text: 'None read for this library. They come from SYSTEM.VA in a backup folder (the $REFPOS1 block is all that is kept)' + (kclLibrary() ? ', or from this robot over KCL.' : '.') }));
-      return;
     }
+
     var joints = sim && sim.curpos && sim.curpos.joints;
-    var pred = SK.refPredict(list, joints, state.extern && state.extern.io);
+    var pred = SK.refPredict(live, joints, state.extern && state.extern.io);
     var byId = {};
     pred.forEach(function (x) { byId[x.id] = x; });
     var writers = SK.doWriters(state.programs, state.namesRev);
-    var judged = pred.filter(function (x) { return x.agree !== null; }), bad = judged.filter(function (x) { return !x.agree; });
-    var edited = list.filter(function (r) { return SK.refOrigin(r) !== 'backup'; }).length;
+    var judged = pred.filter(function (x) { return x.agree !== null; }), bad2 = judged.filter(function (x) { return !x.agree; });
+    var edited = live.filter(function (r) { return SK.refOrigin(r) !== 'backup'; }).length;
 
-    pane.appendChild(h('p', { class: 'muted', text: list.length + ' position' + (list.length === 1 ? '' : 's') +
-      (joints ? ' · at the backup’s arm pose' + (sim.taken ? ' (' + sim.taken + ')' : '') + ', the DO agrees on ' + (judged.length - bad.length) + ' of ' + judged.length : ' · no CURPOS.DG, so no prediction') +
-      (edited ? ' · ' + edited + ' changed here' : '') }));
+    // a line only when there is something to act on: a DO that disagrees with the arm, or unsent edits
+    var notes = [];
+    if (bad2.length) notes.push('the DO disagrees with the arm’s pose on ' + bad2.length + ' of ' + judged.length + ' (see Now)');
+    if (edited) notes.push(edited + ' changed here');
+    if (live.length && notes.length) {
+      pane.appendChild(h('p', { class: bad2.length ? 'sim-problem' : 'muted', text: notes.join(' · ') }));
+    }
+    if (unused.length) {
+      pane.appendChild(h('label', { class: 'ref-unused-toggle', title: 'Slots with nothing taught: they can be used for a new position' }, [
+        checkbox(state.refShowUnused, 'Show unused', function (v) { state.refShowUnused = v; savePrefs(); render(); }),
+        document.createTextNode(' Show unused (' + unused.length + ')')
+      ]));
+    }
 
-    var tbl = h('table', { class: 'pos-table ref-table' });
-    tbl.appendChild(h('tr', {}, ['#', 'Name', 'DO'].concat(['J1', 'J2', 'J3', 'J4', 'J5', 'J6'], ['Now', 'Writes it']).map(function (t) { return h('th', { text: t }); })));
-    list.forEach(function (rp) {
-      var o = SK.refOrigin(rp), x = byId[rp.id], on = sel && sel.kind === 'REF' && sel.id === rp.id;
-      var tr = h('tr', { class: 'pos-row' + (on ? ' sel' : '') + (rp.enabled ? '' : ' ref-off'), title: 'Show this pose in the view and edit its window' });
-      tr.addEventListener('click', function () { state.posSel = { kind: 'REF', id: rp.id }; render(); });
-      tr.appendChild(h('td', { class: 'n', text: rp.id }));
-      tr.appendChild(h('td', {}, [h('span', { text: rp.comment || '' }), o === 'backup' ? null : h('span', { class: 'badge', text: o === 'typed' ? 'made up' : 'edited', title: 'These numbers are yours, not the robot’s — nothing here is sent to a robot' })]));
-      tr.appendChild(h('td', { class: 'n', text: rp.signal ? 'DO[' + rp.signal + ']' : (rp.signalType && rp.signalType !== 2 ? 'port type ' + rp.signalType : '—') }));
-      rp.axes.forEach(function (a, i) {
-        var base = rp.original ? rp.original.axes[i] : a;
-        var changed = Math.abs(a.value - base.value) > 1e-9 || a.tol !== base.tol || a.enabled !== base.enabled;
-        tr.appendChild(h('td', { class: 'n' + (changed ? ' ref-edit' : '') }, [document.createTextNode(a.enabled ? fmtDeg(a.value) + ' ±' + fmtDeg(a.tol) : 'not checked')]));
+    var rows = live.concat(state.refShowUnused ? unused : []).sort(function (a, b) { return a.id - b.id; });
+    if (rows.length) {
+      var tbl = h('table', { class: 'pos-table ref-table' });
+      tbl.appendChild(h('tr', {}, ['#', 'Name', 'DO'].concat(['J1', 'J2', 'J3', 'J4', 'J5', 'J6'], ['Now', 'W']).map(function (t) { return h('th', { text: t, title: t === 'W' ? 'Program lines that also write this DO' : t === 'DO' ? 'The DO number the position drives' : '' }); })));
+      rows.forEach(function (rp) {
+        var o = SK.refOrigin(rp), x = byId[rp.id], on = sel && sel.kind === 'REF' && sel.id === rp.id, dead = SK.refIsUnused(rp);
+        var tr = h('tr', { class: 'pos-row' + (on ? ' sel' : '') + (rp.enabled ? '' : ' ref-off') + (dead ? ' ref-unused' : ''), title: dead ? 'Unused slot: open it to make a position here' : 'Show this pose in the view and edit its window' });
+        tr.addEventListener('click', function () { state.posSel = { kind: 'REF', id: rp.id }; render(); });
+        tr.appendChild(h('td', { class: 'n', text: rp.id }));
+        if (dead) {
+          tr.appendChild(h('td', { class: 'muted', colspan: '10', text: 'unused' }));
+          tbl.appendChild(tr);
+          return;
+        }
+        tr.appendChild(h('td', { class: 'ref-name-cell', title: rp.comment || '' }, [h('span', { text: rp.comment || '' }), o === 'backup' ? null : h('span', { class: 'badge', text: o === 'typed' ? 'made up' : 'edited', title: 'These numbers are yours, not the robot’s — nothing here is sent until you send it' })]));
+        tr.appendChild(h('td', { class: 'n', title: rp.signal ? 'DO[' + rp.signal + ']' : '', text: rp.signal ? String(rp.signal) : (rp.signalType && rp.signalType !== 2 ? 'type ' + rp.signalType : '—') }));
+        rp.axes.forEach(function (a, i) {
+          var base = rp.original ? rp.original.axes[i] : a;
+          var changed = Math.abs(a.value - base.value) > 1e-9 || a.tol !== base.tol || a.enabled !== base.enabled;
+          tr.appendChild(h('td', { class: 'n' + (changed ? ' ref-edit' : '') }, [document.createTextNode(a.enabled ? fmtDeg(a.value) + ' ±' + fmtDeg(a.tol) : 'not checked')]));
+        });
+        var now = h('td', { class: 'reach' });
+        if (x && !x.inert) {
+          var txt = x.on ? 'ON' : 'off';
+          if (x.agree === false) now.appendChild(h('span', { class: 'badge warn', text: 'predicts ' + txt + ', robot ' + (x.real ? 'ON' : 'OFF'), title: 'At the CURPOS.DG pose the DO in IOSTATE.DG says otherwise' + (o !== 'backup' ? ' (this window is edited)' : '') }));
+          else now.appendChild(h('span', { class: x.on ? 'badge ok' : 'muted', text: txt + (x.agree ? ' ✓' : ''), title: (x.on ? 'inside the window by ' + (-x.clearance).toFixed(1) + '°' : 'outside by ' + x.clearance.toFixed(1) + '° on ' + x.worst) + (x.agree ? ' · the robot’s DO agrees' : '') }));
+        }
+        tr.appendChild(now);
+        var wr = rp.signal ? (writers[rp.signal] || []) : [];
+        tr.appendChild(h('td', { class: 'n' }, [wr.length ? h('span', { class: 'badge warn', text: wr.length, title: 'Program lines that write DO[' + rp.signal + '], which the controller also drives from the arm position:\n' + wr.slice(0, 12).map(function (w) { return w.prog + ':' + w.line; }).join('\n') }) : null]));
+        tbl.appendChild(tr);
       });
-      var now = h('td', { class: 'reach' });
-      if (x && !x.inert) {
-        var txt = x.on ? 'ON' : 'off';
-        if (x.agree === false) now.appendChild(h('span', { class: 'badge warn', text: 'predicts ' + txt + ', robot ' + (x.real ? 'ON' : 'OFF'), title: 'At the backup’s CURPOS.DG pose the DO in IOSTATE.DG says otherwise' + (o !== 'backup' ? ' (this window is edited)' : '') }));
-        else now.appendChild(h('span', { class: x.on ? 'badge ok' : 'muted', text: txt + (x.agree ? ' ✓' : ''), title: (x.on ? 'inside the window by ' + (-x.clearance).toFixed(1) + '°' : 'outside by ' + x.clearance.toFixed(1) + '° on ' + x.worst) + (x.agree ? ' · the robot’s DO agrees' : '') }));
-      }
-      tr.appendChild(now);
-      var wr = rp.signal ? (writers[rp.signal] || []) : [];
-      tr.appendChild(h('td', { class: 'n' }, [wr.length ? h('span', { class: 'badge warn', text: wr.length, title: 'Program lines that write DO[' + rp.signal + '], which the controller also drives from the arm position:\n' + wr.slice(0, 12).map(function (w) { return w.prog + ':' + w.line; }).join('\n') }) : null]));
-      tbl.appendChild(tr);
-    });
-    pane.appendChild(h('div', { class: 'table-wrap' }, [tbl]));
+      /* ten rows at a time, the rest by scrolling: 64 slots is a page of their own. The
+       * place in the list survives a re-render, and the selected row is kept in view. */
+      var wrap = h('div', { class: 'table-wrap ref-scroll' }, [tbl]);
+      wrap.addEventListener('scroll', function () { state.refScrollTop = wrap.scrollTop; });
+      pane.appendChild(wrap);
+      requestAnimationFrame(function () {
+        wrap.scrollTop = state.refScrollTop || 0;
+        var tr = tbl.querySelector('tr.sel');
+        if (tr) {
+          var top = tr.offsetTop, bottom = top + tr.offsetHeight, head = tbl.querySelector('th') ? tbl.querySelector('th').offsetHeight : 0;
+          if (top - head < wrap.scrollTop) wrap.scrollTop = Math.max(0, top - head);
+          else if (bottom > wrap.scrollTop + wrap.clientHeight) wrap.scrollTop = bottom - wrap.clientHeight;
+        }
+      });
+    }
 
-    var chosen = sel && sel.kind === 'REF' ? list.filter(function (r) { return r.id === sel.id; })[0] : null;
+    var chosen = sel && sel.kind === 'REF' ? all.filter(function (r) { return r.id === sel.id; })[0] : null;
     if (chosen) pane.appendChild(refEditor(chosen, byId[chosen.id], writers));
 
-    var tol = h('input', { type: 'number', min: '0', step: 'any', placeholder: 'tol °', class: 'ref-num', 'aria-label': 'Tolerance in degrees for a new position' });
-    var make = h('button', { class: 'btn subtle', type: 'button', text: 'Make one from the backup’s arm pose',
-      title: 'A what-if position at CURPOS.DG’s joint angles with this tolerance on every axis — yours, never sent to the robot',
-      onclick: function () { teachRef(parseFloat(tol.value)); } });
-    make.disabled = !joints;
-    pane.appendChild(h('div', { class: 'ref-new' }, [make, tol]));
-    pane.appendChild(h('p', { class: 'muted', text: 'The controller turns the DO ON while every checked axis is within its tolerance of the pose (a joint-space test on pendant angles). Changes here are what-ifs: they colour the Path panel and a run reads them, and they stay in this browser.' }));
+    pane.appendChild(h('p', { class: 'muted', text: 'The controller turns the DO ON while every checked axis is within its tolerance of the pose (a joint-space test on pendant angles). Changes here are what-ifs: they colour the Path panel and a run reads them, and they stay in this browser until sent.' }));
+    host.appendChild(pane);
+  }
+
+  /* ---- reference positions from another robot's backup ----
+   * Pick a backup folder (RoboGuide's, another cell's, a pendant backup): its SYSTEM.VA holds the
+   * positions and its SYMOTN.VA says which robot it was. simkit.refImportPrepare says what it
+   * holds, whether that robot is this library's robot (positions arrive DISABLED unless it is) and
+   * what each position would become; the person ticks which to take and onto which slot. They
+   * arrive as what-ifs on this library's own copy of the slot, like any edit, and go to a robot
+   * only through Send to robot… */
+  function refImportPick() {
+    var input = document.createElement('input');
+    input.type = 'file';
+    input.setAttribute('webkitdirectory', '');
+    input.multiple = true;
+    input.style.display = 'none';
+    input.addEventListener('change', function () {
+      var files = Array.prototype.slice.call(input.files || []);
+      if (!files.length) return;
+      var pick = function (name) {
+        var best = null;
+        files.forEach(function (f) {
+          if (f.name.toLowerCase() !== name) return;
+          if (!best || (f.webkitRelativePath || '').length < (best.webkitRelativePath || '').length) best = f;
+        });
+        return best;
+      };
+      var sys = pick('system.va'), sym = pick('symotn.va');
+      var folder = (files[0].webkitRelativePath || '').split('/')[0] || 'the picked files';
+      if (!sys) { toast('No SYSTEM.VA in ' + folder + ': that is where reference positions are kept.', 7000); return; }
+      Promise.all([sys.text(), sym ? sym.text() : Promise.resolve(null)]).then(function (t) {
+        if (!state.sim) loadSimStore(state.library);
+        var prep = SK.refImportPrepare({ system: t[0], symotn: t[1] }, state.sim, { maxDo: maxDo() });
+        if (!prep.ok) { toast('Cannot import from ' + folder + ': ' + prep.error + '.', 8000); return; }
+        prep.name = folder;
+        prep.on = {};
+        prep.rows.forEach(function (r) { prep.on[r.src] = true; });
+        state.refImport = prep;
+        render();
+      }).catch(function (e) { toast('Could not read the backup: ' + e.message, 7000); });
+    });
+    input.click();
+  }
+
+  function refImportApplyNow() {
+    var prep = state.refImport;
+    if (!prep) return;
+    var rows = prep.rows.filter(function (r) { return prep.on[r.src]; });
+    var out = SK.refImportApply(state.sim, rows, { maxDo: maxDo() });
+    if (out.clash) { toast('Two positions are going to slot ' + out.clash + '. Change one of them first.', 7000); return; }
+    state.refImport = null;
+    if (out.applied.length) state.posSel = { kind: 'REF', id: out.applied[0] };
+    state.refResult = null;
+    refChanged();
+    toast(out.applied.length + ' reference position' + (out.applied.length === 1 ? '' : 's') + ' imported from ' + prep.name + ' as what-ifs' +
+      (prep.disable ? ' (disabled: ' + prep.disable + ')' : '') + '. Nothing was sent to a robot.' +
+      (out.refused.length ? ' Refused: ' + out.refused.map(function (x) { return 'slot ' + x.id + ' (' + x.error + ')'; }).join('; ') + '.' : ''), 10000);
+  }
+
+  function refImportPanel() {
+    var prep = state.refImport;
+    var box = h('div', { class: 'ref-import' });
+    box.appendChild(h('div', { class: 'ref-import-head' }, [
+      h('span', { class: 'mono', text: 'Import from ' + prep.name }),
+      h('span', { class: 'muted', text: prep.rows.length + ' taught of ' + prep.info.slots + ' slots' + (prep.info.unreadable.length ? ', ' + prep.info.unreadable.length + ' could not be read' : '') }),
+      h('button', { class: 'btn subtle', type: 'button', text: '×', title: 'Close without importing', onclick: function () { state.refImport = null; render(); } })
+    ]));
+    var m = prep.match;
+    box.appendChild(h('div', { class: m.status === 'same' ? 'ref-import-ok' : 'sim-problem', text: (m.status === 'same' ? '✓ ' : '⚠ ') + m.text +
+      (m.status === 'different' || m.status === 'unknown' ? ' They will be imported disabled.' : '') }));
+    if (m.axes.length) {
+      box.appendChild(h('div', { class: 'muted mono', text: m.axes.map(function (a) { return 'J' + (a.axis + 1) + ' travel ' + a.source[0] + '..' + a.source[1] + ' in the backup, ' + a.target[0] + '..' + a.target[1] + ' here'; }).join('   ') }));
+    }
+    var chosen = prep.rows.filter(function (r) { return prep.on[r.src]; });
+    var targets = {}, clash = null;
+    chosen.forEach(function (r) { if (targets[r.target]) clash = r.target; targets[r.target] = true; });
+    var tbl = h('table', { class: 'pos-table ref-import-table' });
+    tbl.appendChild(h('tr', {}, ['', '#', 'Name', 'DO', 'Slot here', 'Notes'].map(function (t) { return h('th', { text: t }); })));
+    prep.rows.forEach(function (r) {
+      var tr = h('tr', { class: prep.on[r.src] ? '' : 'ref-off' });
+      tr.appendChild(h('td', {}, [checkbox(prep.on[r.src], 'Import slot ' + r.src, function (v) { prep.on[r.src] = v; render(); })]));
+      tr.appendChild(h('td', { class: 'n', text: r.src }));
+      tr.appendChild(h('td', { class: 'ref-name-cell', title: r.srcName, text: r.srcName }));
+      tr.appendChild(h('td', { class: 'n', text: r.srcSignal ? String(r.srcSignal) : '—' }));
+      var to = h('input', { type: 'number', min: '1', max: '64', step: '1', class: 'ref-num', value: String(r.target), 'aria-label': 'Slot here for backup slot ' + r.src });
+      to.addEventListener('change', function () {
+        var v = parseInt(to.value, 10);
+        SK.refImportRetarget(state.sim, prep, r, isFinite(v) ? v : r.target);
+        render();
+      });
+      tr.appendChild(h('td', {}, [to]));
+      var notes = h('td', { class: 'ref-import-notes' });
+      r.notes.forEach(function (n) { notes.appendChild(h('div', { class: n.warn ? 'sim-problem' : 'muted', text: n.text })); });
+      tr.appendChild(notes);
+      tbl.appendChild(tr);
+    });
+    box.appendChild(h('div', { class: 'table-wrap ref-import-scroll' }, [tbl]));
+    if (clash) box.appendChild(h('div', { class: 'sim-problem', text: 'Two ticked positions are going to slot ' + clash + '. Change one of them.' }));
+    var go = h('button', { class: 'btn', type: 'button', text: 'Import ' + chosen.length + ' as what-if' + (chosen.length === 1 ? '' : 's'),
+      title: 'They arrive as edits of this library’s slots: nothing is sent to a robot', onclick: refImportApplyNow });
+    go.disabled = !chosen.length || !!clash;
+    var all = h('button', { class: 'btn subtle', type: 'button', text: 'All', onclick: function () { prep.rows.forEach(function (r) { prep.on[r.src] = true; }); render(); } });
+    var none = h('button', { class: 'btn subtle', type: 'button', text: 'None', onclick: function () { prep.rows.forEach(function (r) { prep.on[r.src] = false; }); render(); } });
+    box.appendChild(h('div', { class: 'ref-new' }, [go, all, none]));
+    return box;
   }
 
   function fmtDeg(v) { return String(Math.round(v * 1000) / 1000); }
 
   /* A button whose busy state is a property, not an attribute (h() writes strings). */
   function refBtn(text, busyText, title, onclick) {
-    var b = h('button', { class: 'btn subtle', type: 'button', text: busyText || text, title: title, onclick: onclick });
+    var b = h('button', { class: 'btn', type: 'button', text: busyText || text, title: title, onclick: onclick });
     b.disabled = !!(busyText || state.refBusy);
     return b;
+  }
+
+  /* A change in the position editor re-renders it, which would drop the focus a Tab
+   * was just moving: J1 angle -> Tab -> J2 angle must land on J2. The commit runs after
+   * the browser has moved the focus; whatever editor control then has it (they are
+   * told apart by aria-label) gets it back, text selected, once the editor is rebuilt. */
+  function keepFocus(commit) {
+    setTimeout(function () {
+      var a = document.activeElement;
+      var label = a && a.closest && a.closest('.ref-editor') ? a.getAttribute('aria-label') : null;
+      commit();
+      if (!label) return;
+      var again = null;
+      document.querySelectorAll('.ref-editor [aria-label]').forEach(function (el) { if (!again && el.getAttribute('aria-label') === label) again = el; });
+      if (again) { again.focus(); if (again.select && again.type !== 'checkbox') again.select(); }
+    }, 0);
   }
 
   /* h() writes every attribute as a string, so checked: null would read as checked. */
   function checkbox(on, label, onchange) {
     var c = h('input', { type: 'checkbox', 'aria-label': label });
     c.checked = !!on;
-    c.addEventListener('change', function () { onchange(c.checked); });
+    c.addEventListener('change', function () { var v = c.checked; keepFocus(function () { onchange(v); }); });
     return c;
+  }
+
+  /* One value a set var reported, as text. */
+  function refVal(name, v) {
+    if (v && typeof v === 'object') return v.uninit ? 'Uninitialized' : '"' + v.text + '"';
+    if (typeof v === 'boolean') return v ? 'TRUE' : 'FALSE';
+    if (typeof v === 'number' && /PERCH/.test(name)) return fmtDeg(v * 180 / Math.PI) + '°';
+    return String(v);
+  }
+
+  /* What the last write of this slot did, field by field, until dismissed. */
+  function refResultBox(rp) {
+    var r = refResultOf(rp.id);
+    if (!r) return null;
+    var b = r.body || {};
+    var head = r.kind === 'ok' ? 'Written and read back' : r.kind === 'partial' ? 'Sent, not cleanly' : r.kind === 'unknown' ? 'Outcome unknown' : 'Nothing was sent';
+    var box = h('div', { class: 'ref-result ' + r.kind }, [
+      h('div', { class: 'ref-result-head' }, [
+        h('span', { class: r.kind === 'ok' ? 'badge ok' : 'badge warn', text: head }),
+        h('span', { class: 'muted', text: r.at ? new Date(r.at).toLocaleTimeString() : '' }),
+        h('button', { class: 'btn', type: 'button', text: 'Dismiss', onclick: function () { state.refResult = null; render(); } })
+      ])
+    ]);
+    if (r.kind !== 'ok') box.appendChild(h('div', { class: 'sim-problem', text: r.text }));
+    var lines = [];
+    (b.sent || []).forEach(function (s) {
+      var wire = s.wire;
+      try { wire = decodeURIComponent(s.wire); } catch (e) { /* shown as sent */ }
+      lines.push((s.landed ? '✓ ' : s.error ? '? ' : '✗ ') + s.name + ' = ' + wire + (s.error ? '   ' + s.error : '   was ' + refVal(s.name, s.was) + ', is ' + refVal(s.name, s.is)));
+    });
+    (b.notSent || []).forEach(function (n) { lines.push('· ' + n + '   not sent'); });
+    if (lines.length) box.appendChild(h('pre', { class: 'mono ref-result-lines', text: lines.join('\n') }));
+    if (b.leftDisabled) box.appendChild(h('div', { class: 'sim-problem', text: 'The slot is DISABLED on the robot. What its DO is doing is not known (whether the controller turns it OFF when $ENABLED goes FALSE has not been seen on a controller): check the DO and the slot.' }));
+    if (b.uncertain) box.appendChild(h('div', { class: 'sim-problem', text: b.uncertain + ' may or may not have landed. Read the slot back before doing anything else.' }));
+    if (b.ignoredTasks && b.ignoredTasks.length) box.appendChild(h('div', { class: 'muted', text: b.ignoredTasks.join(', ') + ' was running and is not counted.' }));
+    if (b.snapshot) box.appendChild(h('div', { class: 'muted mono', text: 'before-values: ' + b.snapshot }));
+    return box;
   }
 
   /* The selected position: its numbers as inputs (changes are yours, and the row
    * says so), how far each axis is from the backup's pose, and who writes its DO. */
   function refEditor(rp, x, writers) {
     var box = h('div', { class: 'ref-editor' });
-    var o = SK.refOrigin(rp);
+    var o = SK.refOrigin(rp), dead = SK.refIsUnused(rp);
     var num = function (val, onset, label) {
       var i = h('input', { type: 'number', step: 'any', class: 'ref-num', value: String(fmtDeg(val)), 'aria-label': label });
-      i.addEventListener('change', function () { var v = parseFloat(i.value); if (isFinite(v)) onset(v); else render(); });
+      i.addEventListener('change', function () { var v = parseFloat(i.value); keepFocus(function () { if (isFinite(v)) onset(v); else render(); }); });
       return i;
     };
+    var nameIn = h('input', { type: 'text', class: 'ref-name', maxlength: '32', value: rp.commentUninit ? '' : (rp.comment || ''), placeholder: rp.commentUninit ? 'Uninitialized' : 'name', 'aria-label': 'Name (comment)' });
+    nameIn.addEventListener('change', function () { var t = nameIn.value; keepFocus(function () { patchRef(rp, { key: 'comment', v: t }); }); });
+    var sendable = canWriteRef(rp);
     box.appendChild(h('div', { class: 'ref-head' }, [
-      h('span', { class: 'mono', text: 'Ref ' + rp.id + ' ' + (rp.comment || '') }),
+      h('span', { class: 'mono', text: 'Ref ' + rp.id }),
+      nameIn,
       h('label', {}, [checkbox(rp.enabled, 'Enabled', function (v) { patchRef(rp, { key: 'enabled', v: v }); }), document.createTextNode(' enabled')]),
       h('label', {}, [document.createTextNode('DO '), num(rp.signal || 0, function (v) { patchRef(rp, { key: 'signal', v: Math.max(0, Math.trunc(v)) }); }, 'DO number')]),
-      o === 'backup' ? h('span', { class: 'muted', text: 'the backup’s numbers' }) : h('span', { class: 'badge', text: o === 'typed' ? 'made up here' : 'edited here' }),
-      o === 'backup' ? null : h('button', { class: 'btn subtle', type: 'button', text: o === 'typed' ? 'Remove' : 'Put the numbers back', onclick: function () { resetRef(rp); } }),
-      canWriteRef(rp) ? refBtn('Send to robot…', null, 'Write this position\u2019s window to ' + robotLabel() + ' over KCL — asks first, sent once, before-values saved', function () { writeRef(rp); }) : null
+      dead ? h('span', { class: 'muted', text: 'unused slot (zeros): edit it to make a position' }) :
+        o === 'backup' ? null : h('span', { class: 'badge', text: o === 'typed' ? 'made up here' : 'edited here' }),
+      o === 'backup' ? null : o === 'typed' ? h('button', { class: 'btn', type: 'button', text: 'Remove', onclick: function () { resetRef(rp); } })
+        // on a robot the numbers to go back to are the robot's: drop this edit and read them again
+        : kclLibrary() ? refBtn('Read', null, 'Drop this edit and read every reference position from ' + robotLabel() + ' again (read only)', function () { resetRef(rp); readRefFromRobot(); })
+          : h('button', { class: 'btn', type: 'button', text: 'Put the backup’s numbers back', onclick: function () { resetRef(rp); } }),
+      dead ? null : refBtn('Clear', null, 'Set this position to its default (angles and windows 0, disabled, no DO, empty name) and write it to the robot. If it is enabled there it is switched off first.', function () { clearRef(rp); }),
+      sendable ? refBtn('Write', null, 'Write this position to ' + robotLabel() + ' over KCL — asks first, each field sent once, before-values saved', function () { writeRef(rp); }) : null
     ]));
+    if (o !== 'backup' && !sendable) {
+      box.appendChild(h('div', { class: 'muted', text: kclLibrary() ? 'Read first: a write is checked against a fresh read of the slot.' : 'Connect to the robot this library came from and read its reference positions to send this.' }));
+    }
+    var res = refResultBox(rp);
+    if (res) box.appendChild(res);
     var grid = h('div', { class: 'ref-grid' });
     grid.appendChild(h('span', { class: 'muted', text: '' }));
     ['J1', 'J2', 'J3', 'J4', 'J5', 'J6'].forEach(function (t) { grid.appendChild(h('span', { class: 'muted n', text: t })); });
@@ -8317,19 +8898,18 @@
     rp.axes.forEach(function (a, i) { grid.appendChild(num(a.value, function (v) { patchRef(rp, { axis: i, field: 'value', v: v }); }, 'J' + (i + 1) + ' angle')); });
     grid.appendChild(h('span', { class: 'muted', text: '± window' }));
     rp.axes.forEach(function (a, i) { grid.appendChild(num(a.tol === null ? 0 : a.tol, function (v) { patchRef(rp, { axis: i, field: 'tol', v: Math.abs(v) }); }, 'J' + (i + 1) + ' tolerance')); });
-    grid.appendChild(h('span', { class: 'muted', text: 'checked', title: 'The controller has no per-axis switch (a wide window is how it skips an axis); unticking is a what-if' }));
-    rp.axes.forEach(function (a, i) { grid.appendChild(checkbox(a.enabled, 'Check J' + (i + 1), function (v) { patchRef(rp, { axis: i, field: 'enabled', v: v }); })); });
     if (x && x.rp) {
       var ev = null;
       try { ev = window.FanucSim.evalRefPos(rp, state.sim.curpos.joints); } catch (e) { ev = null; }
       if (ev && !ev.inert) {
-        grid.appendChild(h('span', { class: 'muted', text: 'backup pose' }));
+        grid.appendChild(h('span', { class: 'muted', text: 'arm pose' }));
         ev.axes.forEach(function (a) {
           grid.appendChild(h('span', { class: 'n mono' + (a.enabled && a.over > 0 ? ' ref-over' : ''), title: a.enabled ? (a.over > 0 ? 'outside its window by ' + a.over.toFixed(2) + '°' : 'inside by ' + (-a.over).toFixed(2) + '°') : 'not checked', text: (a.dev >= 0 ? '+' : '') + a.dev.toFixed(1) }));
         });
       }
     }
     box.appendChild(grid);
+    if (sendable) box.appendChild(h('div', { class: 'muted', text: 'Send writes angles, windows, DO, name and enabled, once each, with no confirm box: the result below says what landed.' }));
     var wr = rp.signal ? (writers[rp.signal] || []) : [];
     if (wr.length) {
       var wl = h('div', { class: 'ref-writers' }, [h('span', { class: 'sim-problem', text: wr.length + ' program line' + (wr.length === 1 ? '' : 's') + ' also write DO[' + rp.signal + '] — the controller drives it from the arm position, so the geometry wins whenever the arm moves:' })]);
@@ -10243,6 +10823,12 @@
     bar.appendChild(h('label', { title: 'Drop the "Used at" column — a compact list of number, value and name' },
       [hideUseCb, document.createTextNode(' Hide usage')]));
     if (seg === 'pr') {
+      var hideViewCb = h('input', { type: 'checkbox' });
+      hideViewCb.checked = !!state.dataHideView;
+      hideViewCb.addEventListener('change', function () { state.dataHideView = hideViewCb.checked; savePrefs(); render(); });
+      bar.appendChild(h('label', { title: 'Do not draw the robot when a PR is selected' }, [hideViewCb, document.createTextNode(' Hide 3D view')]));
+    }
+    if (seg === 'pr') {
       var emptyCb = h('input', { type: 'checkbox' });
       emptyCb.checked = !!state.showEmptyPR;
       emptyCb.addEventListener('change', function () { state.showEmptyPR = emptyCb.checked; render(); });
@@ -10277,9 +10863,9 @@
       drawRaw();
       return;
     }
-    if (seg === 'pr' && state.posSel && state.posSel.kind === 'PR') {
+    if (seg === 'pr' && !state.dataHideView && state.posSel && state.posSel.kind === 'PR') {
       var psv = selectionView(state.posSel, function () { state.posSel = null; render(); });
-      if (psv) pane.appendChild(psv);
+      if (psv) pane.appendChild(h('div', { class: 'data-view-stick' }, [psv]));   // stays at the top while the table scrolls
     }
     var wrap = h('div');
     pane.appendChild(wrap);
@@ -10941,6 +11527,7 @@
       document.getElementById('folder-input').click();
     });
     document.getElementById('btn-phone').addEventListener('click', openPhoneDialog);
+    document.getElementById('btn-simbot').addEventListener('click', simbotLaunch);
     document.getElementById('lib-filter').addEventListener('input', renderSidebar);
     document.getElementById('lib-showall').addEventListener('change', function () {
       state.showAllProgs = this.checked;

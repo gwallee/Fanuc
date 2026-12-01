@@ -52,10 +52,10 @@ async function kclTests() {
     const r = await fetch(B2 + '/api/robot/refpos/write', { method: 'POST', headers: Object.assign({ 'Content-Type': 'application/json' }, headers || {}), body: JSON.stringify(body) });
     return { status: r.status, body: await r.json() };
   };
-  const reset = (mode) => { mock.slots = require('./mock-kcl.js').freshSlots(); mock.mode = mode || {}; mock.requests.length = 0; };
+  const reset = (mode) => { mock.slots = require('./mock-kcl.js').freshSlots(); mock.mode = mode || {}; mock.requests.length = 0; mock.setCount = 0; mock.touched = undefined; };
   const sets = () => mock.requests.filter((u) => /^\/KCL\/set/.test(u));
-  const zero = { enabled: false, axes: [0, 0, 0, 0, 0, 0].map(() => ({ value: 0, tol: 0 })) };
-  const withTol = (en, tol0) => ({ enabled: en, axes: [0, 0, 0, 0, 0, 0].map((v, i) => ({ value: 0, tol: i === 0 ? tol0 : 0 })) });
+  const zero = { enabled: false, signal: 0, comment: '', commentUninit: true, axes: [0, 0, 0, 0, 0, 0].map(() => ({ value: 0, tol: 0 })) };
+  const withTol = (en, tol0) => ({ enabled: en, signal: 0, comment: '', commentUninit: true, axes: [0, 0, 0, 0, 0, 0].map((v, i) => ({ value: 0, tol: i === 0 ? tol0 : 0 })) });
   const PRE = path.join(__dirname, '..', 'backups', 'pre-refpos');
   const snaps = () => (fs.existsSync(PRE) ? fs.readdirSync(PRE) : []);
   const snapsAtStart = new Set(snaps());      // what this run adds, it removes again
@@ -64,7 +64,7 @@ async function kclTests() {
     console.log('\n-- KCL: reading reference positions --');
     reset();
     let r = await fetch(B2 + '/api/robot/refpos?ip=127.0.0.1').then((x) => x.json());
-    check(r.via === 'kcl' && r.slots === 64 && r.positions.length === 3, 'all 64 slots are read in one request, the 3 taught ones listed (' + (r.positions && r.positions.length) + ')');
+    check(r.via === 'kcl' && r.slots === 64 && r.positions.length === 64 && r.positions.filter((x) => !x.unused).length === 3 && r.untaught === 61 && r.unreadable.length === 0, 'all 64 slots are read in one request, each marked, 3 taught and 61 unused (' + r.positions.length + ' listed, untaught ' + r.untaught + ')');
     check(mock.requests.length === 1 && mock.requests[0] === '/KCL/show%20var%20$REFPOS1', 'the request was exactly show var $REFPOS1');
     const home = r.positions && r.positions.find((p) => p.id === 1);
     check(home && home.comment === 'Home' && home.signal === 33 && home.axes[1].value === -60 && home.axes[0].tol === 2, 'Home reads as degrees from radians: J2 -60, tolerance 2, DO[33]');
@@ -91,14 +91,14 @@ async function kclTests() {
     check(mock.requests.every((u) => K.SAFE_SHOW.test(u) || K.SAFE_SET.test(u) || u === '/MD/PRGSTATE.DG'), 'every request the controller saw is a KCL read, an allowed set or PRGSTATE.DG');
 
     reset();
-    w = await write({ ip: '127.0.0.1', slot: 10, before: zero, after: { enabled: true, axes: [10, 20, 30, 40, 50, 60].map((v) => ({ value: v, tol: 2.5 })) } });
+    w = await write({ ip: '127.0.0.1', slot: 10, before: zero, after: { enabled: true, signal: 0, comment: '', commentUninit: true, axes: [10, 20, 30, 40, 50, 60].map((v) => ({ value: v, tol: 2.5 })) } });
     check(w.body.ok === true && sets().length === 13 && /\$ENABLED%20%3D%20TRUE$/.test(sets()[12]), 'enabling a made-up position: 12 window fields then $ENABLED last (' + sets().length + ' sets)');
     check(!mock.touched && mock.requests.every((u) => !/DOUT|ATPERCH|HOMEPOS|COMMENT/.test(u)), 'no request names $DOUT_TYPE, $DOUT_INDX, $ATPERCH, $HOMEPOS or $COMMENT');
-    check(mock.slots[10].enabled && mock.slots[10].dindx === 0 && mock.slots[10].comment === '' && !mock.slots[10].home, 'the slot\'s DO, comment and flags are as they were');
+    check(mock.slots[10].enabled && mock.slots[10].dindx === 0 && mock.slots[10].comment === null && !mock.slots[10].home, 'the slot\'s DO, comment and flags are as they were');
     check(Math.abs(mock.slots[10].pos[2] - 30 * Math.PI / 180) < 1e-6 && Math.abs(mock.slots[10].tol[5] - 2.5 * Math.PI / 180) < 1e-6, 'angles and windows are radians on the controller');
     reset();
     mock.slots[12].enabled = true;
-    w = await write({ ip: '127.0.0.1', slot: 12, before: { enabled: true, axes: mock.slots[12].pos.slice(0, 6).map((p, i) => ({ value: Math.round(p * 180 / Math.PI * 1000) / 1000, tol: 4 })) }, after: { enabled: false, axes: mock.slots[12].pos.slice(0, 6).map((p) => ({ value: Math.round(p * 180 / Math.PI * 1000) / 1000, tol: 4 })) } });
+    w = await write({ ip: '127.0.0.1', slot: 12, before: { enabled: true, signal: 205, comment: 'Live one', commentUninit: false, axes: mock.slots[12].pos.slice(0, 6).map((p, i) => ({ value: Math.round(p * 180 / Math.PI * 1000) / 1000, tol: 4 })) }, after: { enabled: false, signal: 205, comment: 'Live one', commentUninit: false, axes: mock.slots[12].pos.slice(0, 6).map((p) => ({ value: Math.round(p * 180 / Math.PI * 1000) / 1000, tol: 4 })) } });
     check(w.body.ok === true && sets().length === 1 && /\$ENABLED%20%3D%20FALSE$/.test(sets()[0]) && !mock.slots[12].enabled, 'switching an enabled position off sends only $ENABLED = FALSE');
 
     console.log('\n-- KCL: nothing is sent unless every rule holds --');
@@ -128,9 +128,9 @@ async function kclTests() {
       ['slot 65', { ip: '127.0.0.1', slot: 65, before: zero, after: withTol(false, 1) }],
       ['a string slot', { ip: '127.0.0.1', slot: '10', before: zero, after: withTol(false, 1) }],
       ['no change', { ip: '127.0.0.1', slot: 10, before: zero, after: zero }],
-      ['a value of 1000 degrees', { ip: '127.0.0.1', slot: 10, before: zero, after: { enabled: false, axes: [1000, 0, 0, 0, 0, 0].map((v) => ({ value: v, tol: 0 })) } }],
-      ['a negative window', { ip: '127.0.0.1', slot: 10, before: zero, after: { enabled: false, axes: [0, 0, 0, 0, 0, 0].map((v, i) => ({ value: 0, tol: i ? 0 : -1 })) } }],
-      ['five axes', { ip: '127.0.0.1', slot: 10, before: zero, after: { enabled: false, axes: [0, 0, 0, 0, 0].map(() => ({ value: 0, tol: 1 })) } }],
+      ['a value of 1000 degrees', { ip: '127.0.0.1', slot: 10, before: zero, after: { enabled: false, signal: 0, comment: '', commentUninit: true, axes: [1000, 0, 0, 0, 0, 0].map((v) => ({ value: v, tol: 0 })) } }],
+      ['a negative window', { ip: '127.0.0.1', slot: 10, before: zero, after: { enabled: false, signal: 0, comment: '', commentUninit: true, axes: [0, 0, 0, 0, 0, 0].map((v, i) => ({ value: 0, tol: i ? 0 : -1 })) } }],
+      ['five axes', { ip: '127.0.0.1', slot: 10, before: zero, after: { enabled: false, signal: 0, comment: '', commentUninit: true, axes: [0, 0, 0, 0, 0].map(() => ({ value: 0, tol: 1 })) } }],
       ['a bad ip', { ip: 'a b', slot: 10, before: zero, after: withTol(false, 1) }]
     ]) {
       reset();
@@ -141,19 +141,19 @@ async function kclTests() {
     // keys the page has no business sending are not a way to write anything else
     reset();
     w = await write({ ip: '127.0.0.1', slot: 10, before: zero, after: Object.assign({}, withTol(false, 1), { comment: 'hacked', dout: 5, atperch: true, home: true }), comment: 'hacked', field: 'DOUT_INDX' });
-    check(w.status === 200 && sets().length === 1 && /PERCHTOL\[1\]/.test(sets()[0]) && mock.slots[10].comment === '' && mock.slots[10].dindx === 0 && !mock.slots[10].atperch && !mock.slots[10].home && !mock.touched,
+    check(w.status === 200 && sets().length === 1 && /PERCHTOL\[1\]/.test(sets()[0]) && mock.slots[10].comment === null && mock.slots[10].dindx === 0 && !mock.slots[10].atperch && !mock.slots[10].home && !mock.touched,
       'extra keys (comment, dout, atperch, home, field) in the body are ignored: only the window is written');
 
     console.log('\n-- KCL: sent once, never retried --');
     reset({ dropSet: true });
-    w = await write({ ip: '127.0.0.1', slot: 10, before: zero, after: { enabled: false, axes: [5, 6, 7, 0, 0, 0].map((v) => ({ value: v, tol: 0 })) } });
+    w = await write({ ip: '127.0.0.1', slot: 10, before: zero, after: { enabled: false, signal: 0, comment: '', commentUninit: true, axes: [5, 6, 7, 0, 0, 0].map((v) => ({ value: v, tol: 0 })) } });
     check(sets().length === 1 && w.body.ok === false && w.body.uncertain && /may or may not have landed/.test(w.body.error), 'the connection dies on the first set: it was sent once, flagged as uncertain, the other two never sent');
     check(w.body.sentAny === true && w.body.stored, 'it still reads the slot back and reports what the controller holds');
     reset({ noEchoSet: true });
-    w = await write({ ip: '127.0.0.1', slot: 10, before: zero, after: { enabled: false, axes: [5, 6, 7, 0, 0, 0].map((v) => ({ value: v, tol: 0 })) } });
+    w = await write({ ip: '127.0.0.1', slot: 10, before: zero, after: { enabled: false, signal: 0, comment: '', commentUninit: true, axes: [5, 6, 7, 0, 0, 0].map((v) => ({ value: v, tol: 0 })) } });
     check(sets().length === 1 && w.body.ok === false && /does not echo/.test(w.body.error), 'a set reply that does not echo the command stops the rest');
     reset({ badIs: true });
-    w = await write({ ip: '127.0.0.1', slot: 10, before: zero, after: { enabled: false, axes: [5, 6, 7, 0, 0, 0].map((v) => ({ value: v, tol: 0 })) } });
+    w = await write({ ip: '127.0.0.1', slot: 10, before: zero, after: { enabled: false, signal: 0, comment: '', commentUninit: true, axes: [5, 6, 7, 0, 0, 0].map((v) => ({ value: v, tol: 0 })) } });
     check(sets().length === 1 && w.body.ok === false && w.body.sent[0].landed === false && /not|but says/.test(w.body.error), 'a "Value is" that is not what was sent stops the rest and says so');
 
     console.log('\n-- KCL: who may write --');
@@ -217,6 +217,147 @@ async function kclTests() {
       for (const x of extra) { x.child.kill(); try { fs.rmSync(x.dir, { recursive: true, force: true }); } catch (e) { /* temp dir */ } }
     }
 
+    console.log('\n-- KCL: the DO number and the comment --');
+    // an untaught slot is Uninitialized with DO 0; a taught one carries its own text
+    const U = (o) => Object.assign({ enabled: false, signal: 0, comment: '', commentUninit: true, axes: [0, 0, 0, 0, 0, 0].map(() => ({ value: 0, tol: 0 })) }, o || {});
+    const T = (o) => U(Object.assign({ commentUninit: false }, o));
+    const win = (vals, tols) => vals.map((v, i) => ({ value: v, tol: tols[i] }));
+    // each write starts the controller's request log and set counter afresh, so a check sees only that write
+    const W = (slot, before, after) => { mock.requests.length = 0; mock.setCount = 0; return write({ ip: '127.0.0.1', slot, before, after }); };
+    const setNames = () => sets().map((u) => decodeURIComponent(u.replace('/KCL/set%20var%20', '')).replace(/^\$REFPOS1\[\d+\]\./, ''));
+    const snapOf = (r) => JSON.parse(fs.readFileSync(r.body.snapshot, 'utf8'));
+
+    reset();
+    w = await W(10, U(), T({ comment: 'Spray (A)' }));
+    check(w.body.ok === true && setNames().join() === "$COMMENT = 'Spray (A)'" && mock.slots[10].comment === 'Spray (A)' && w.body.stored.comment === 'Spray (A)' && w.body.stored.commentUninit === false,
+      'a comment is written to a slot that read Uninitialized, and read back (' + setNames().join() + ')');
+    check(snapOf(w).before.commentUninit === true && snapOf(w).before.signalType === 2 && /Uninitialized/.test(snapOf(w).raw), 'the saved before-values record that it was Uninitialized, not an empty string');
+    check(w.body.landed.length === 1 && w.body.notSent.length === 0 && !w.body.leftDisabled, 'the result says what landed and what did not (1 landed, none unsent)');
+    w = await W(10, T({ comment: 'Spray (A)' }), T({ comment: 'Spray (A)', signal: 40 }));
+    check(w.body.ok === true && mock.slots[10].dindx === 40 && w.body.stored.signal === 40 && setNames().length === 1, 'a DO number is written to a disabled slot of output type 2 and read back');
+    w = await W(10, T({ comment: 'Spray (A)', signal: 40 }), T({ comment: 'Spray (A)', signal: 0 }));
+    check(w.body.ok === true && mock.slots[10].dindx === 0, 'and set back to 0');
+    w = await W(10, T({ comment: 'Spray (A)' }), T({ comment: 'Spray (A)', enabled: true, axes: win([0, 0, 0, 0, 0, 0], [1, 0, 0, 0, 0, 0]) }));
+    check(w.body.ok === true && mock.slots[10].enabled === true && mock.slots[10].dindx === 0, 'enabled with DO 0 (a window on J1 first, $ENABLED last)');
+    w = await W(10, T({ comment: 'Spray (A)', enabled: true, axes: win([0, 0, 0, 0, 0, 0], [1, 0, 0, 0, 0, 0]) }), T({ comment: 'Spray (A)', axes: win([0, 0, 0, 0, 0, 0], [1, 0, 0, 0, 0, 0]) }));
+    check(w.body.ok === true && mock.slots[10].enabled === false && setNames().join() === '$ENABLED = FALSE' && w.body.stored.comment === 'Spray (A)', 'and switched off again');
+
+    reset();
+    w = await W(10, U(), T({ enabled: true, signal: 41, comment: 'Pick', axes: win([5, 6, 0, 0, 0, 0], [2, 2, 0, 0, 0, 0]) }));
+    check(setNames().map((x) => x.split(' ')[0]).join() === '$PERCHPOS[1],$PERCHPOS[2],$PERCHTOL[1],$PERCHTOL[2],$DOUT_INDX,$COMMENT,$ENABLED' && mock.slots[10].enabled && mock.slots[10].dindx === 41 && mock.slots[10].comment === 'Pick', 'in exactly that order, and the slot holds all of it');
+    check(!mock.touched && mock.requests.every((u) => !/DOUT_TYPE|ATPERCH|HOMEPOS/.test(u)) && mock.slots[10].dtype === 2 && mock.slots[10].atperch === false && mock.slots[10].home === false, 'the output type, At Perch and the home flag were never named');
+
+    console.log('\n-- KCL: what is refused, before anything is sent --');
+    const refused = async (label, slot, before, after, status, re, setup) => {
+      reset();
+      if (setup) setup();
+      const x = await W(slot, before, after);
+      check(x.status === status && sets().length === 0 && (!re || re.test(x.body.error)), label + ' (' + x.status + ': ' + String(x.body.error).slice(0, 90) + ')');
+      return x;
+    };
+    const live12 = T({ enabled: true, signal: 205, comment: 'Live one', axes: win([10, 20, -30, 0, 40, 0], [4, 4, 4, 4, 4, 4]) });
+    await refused('a DO number does not change on a slot that is enabled on the robot', 12, live12, Object.assign({}, live12, { signal: 206 }), 400, /disable it first/);
+    await refused('...nor in the same write that switches it off', 12, live12, Object.assign({}, live12, { signal: 206, enabled: false }), 400, /disable it first/);
+    let x = await refused('a DO number on a slot whose output type is not a DO', 10, U(), U({ signal: 40 }), 409, /type 3, not a DO/, () => { mock.slots[10].dtype = 3; });
+    check(mock.slots[10].dindx === 0, 'and the slot is untouched');
+    x = await refused('a DO another reference position uses (slot 12 is on DO[205])', 10, U(), U({ signal: 205 }), 409, /already held by reference position 12 "Live one"/);
+    check(x.body.conflict === 12, 'the conflicting position is named in the result');
+    await refused('a DO a DISABLED taught position still holds', 10, U(), U({ signal: 34 }), 409, /already held by reference position 2/, () => { mock.slots[2].enabled = false; });
+    x = await refused('a DO that only an untaught, disabled slot holds is NOT free (enabling it later would double up)', 10, U(), U({ signal: 77 }), 409, /already held by reference position 20 \(an untaught slot\)/, () => { mock.slots[20].dindx = 77; });
+    check(x.body.conflict === 20 && mock.slots[10].dindx === 0, 'the slot is named and nothing was written');
+    reset();
+    w = await W(10, U(), U({ signal: 78 }));
+    check(w.body.ok === true && mock.slots[10].dindx === 78, 'while a DO nothing holds is written');
+    // comments: edge spaces and doubled spaces are refused; the robot's own edge spaces do not fool the baseline
+    for (const c of ['Home ', ' Home', 'a  b', ' ']) {
+      await refused('a comment of ' + JSON.stringify(c) + ' (edge or doubled space)', 10, U(), U({ commentUninit: false, comment: c }), 400, /single spaces|comment/);
+    }
+    reset(); mock.slots[10].comment = 'Old ';                          // the controller holds a trailing space; the listing reads back trimmed
+    w = await W(10, T({ comment: 'Old' }), T({ comment: 'New name' }));
+    check(w.body.ok === true && mock.slots[10].comment === 'New name' && w.body.stored.comment === 'New name', 'a robot comment with an edge space is not "changed under this write": Value was is compared trimmed');
+    reset();
+    w = await W(10, U(), T({ comment: 'Two words' }));
+    check(w.body.ok === true && w.body.verified === true && mock.slots[10].comment === 'Two words', 'a single space inside a comment is fine and reads back');
+    reset();
+    await refused('an enabled position with every window at zero', 10, U(), U({ enabled: true }), 400, /every tolerance is 0/);
+    for (const c of ["it's", 'say "hi"', 'x'.repeat(33), 'tab\there', 'a;b', '%27', 'café']) {
+      await refused('a comment of ' + JSON.stringify(c).slice(0, 20), 10, U(), U({ commentUninit: false, comment: c }), 400, /at most 32 characters|comment/);
+      check(mock.requests.length === 0, '...and the controller saw nothing at all');
+    }
+    await refused('a comment put back to Uninitialized', 12, live12, Object.assign({}, live12, { commentUninit: true }), 400, /cannot be put back to Uninitialized/);
+    for (const d of [-1, 10000, 1.5, '5']) await refused('a DO number of ' + JSON.stringify(d), 10, U(), U({ signal: d }), 400, /DO number/);
+    await refused('a body with no DO number or comment', 10, { enabled: false, axes: U().axes }, { enabled: false, axes: U().axes }, 400, /signal/);
+    const stale = await refused('a DO change when the robot\'s copy has changed (it is enabled there)', 10, U(), U({ signal: 40 }), 409, /not the copy you were editing/, () => { mock.slots[10].enabled = true; mock.slots[10].tol[0] = Math.fround(0.1); });
+    check(stale.body.changed === true, 'the baseline catches it before the DO rules do');
+
+    console.log('\n-- KCL: an enabled position is taken offline for the write --');
+    reset();
+    w = await W(12, live12, Object.assign({}, live12, { axes: win([30, 20, -30, 0, 40, 0], [4, 4, 4, 4, 4, 4]) }));
+    check(w.body.ok === true && setNames().map((x2) => x2.split(' ')[0]).join() === '$ENABLED,$PERCHPOS[1],$ENABLED' && /FALSE$/.test(setNames()[0]) && /TRUE$/.test(setNames()[2]), 'moving J1 of an enabled position: $ENABLED = FALSE, the angle, $ENABLED = TRUE (' + setNames().join(' | ') + ')');
+    check(mock.slots[12].enabled === true && Math.abs(mock.slots[12].pos[0] - 30 * Math.PI / 180) < 1e-6 && w.body.landed.length === 3, 'it ends enabled with the new angle, and all three landed');
+    reset();
+    w = await W(12, live12, Object.assign({}, live12, { comment: 'Renamed' }));
+    check(w.body.ok === true && setNames().length === 1 && mock.slots[12].enabled === true, 'a comment alone is written without taking the slot offline');
+
+    reset({ badIsAt: 2 });
+    w = await W(12, live12, Object.assign({}, live12, { axes: win([30, 20, -30, 0, 40, 0], [4, 4, 4, 4, 4, 4]) }));
+    check(w.body.ok === false && w.body.leftDisabled === true && /left DISABLED/.test(w.body.error) && mock.slots[12].enabled === false, 'the angle does not take: the plan stops and the slot is left DISABLED, in those words (' + String(w.body.error).slice(-90) + ')');
+    check(/not known/.test(w.body.error) && !/not driven/.test(w.body.error) && /turns the DO OFF/.test(w.body.error), 'and it says what the DO is doing is NOT KNOWN (whether $ENABLED = FALSE drops it is unverified on hardware), not that it is "not driven"');
+    check(w.body.landed.join() === '$REFPOS1[12].$ENABLED' && w.body.notSent.join() === '$REFPOS1[12].$ENABLED' && w.body.sent.length === 2 && sets().length === 2, 'it says exactly what landed (the switch-off), what was sent and did not take (the angle), and what was never sent (the enable)');
+    reset({ dropAt: 2 });
+    w = await W(12, live12, Object.assign({}, live12, { axes: win([30, 20, -30, 0, 40, 0], [4, 4, 4, 4, 4, 4]) }));
+    check(w.body.ok === false && w.body.leftDisabled === true && /\$PERCHPOS\[1\]/.test(w.body.uncertain) && w.body.notSent.length === 1 && sets().length === 2, 'the connection dies on the angle: one send, flagged uncertain, the enable never sent, slot left disabled');
+    reset({ dropAt: 1 });
+    w = await W(12, live12, Object.assign({}, live12, { axes: win([30, 20, -30, 0, 40, 0], [4, 4, 4, 4, 4, 4]) }));
+    check(w.body.ok === false && /\$ENABLED/.test(w.body.uncertain) && !w.body.leftDisabled && sets().length === 1 && w.body.notSent.length === 2, 'the connection dies on the switch-off itself: nothing more is sent, and it is not claimed the slot is disabled');
+    reset({ badIsAt: 3 });
+    w = await W(12, live12, Object.assign({}, live12, { axes: win([30, 20, -30, 0, 40, 0], [4, 4, 4, 4, 4, 4]) }));
+    check(w.body.ok === false && w.body.leftDisabled === true && w.body.landed.length === 2 && mock.slots[12].enabled === false && /left DISABLED/.test(w.body.error), 'the final enable does not take: the slot reads DISABLED back, and the result says it is left DISABLED');
+
+    console.log('\n-- KCL: a mid-plan mismatch, and replies that cannot be trusted --');
+    reset({ wasOffset: true });
+    w = await W(10, U(), T({ enabled: true, signal: 41, comment: 'Pick', axes: win([5, 6, 0, 0, 0, 0], [2, 2, 0, 0, 0, 0]) }));
+    check(w.body.ok === false && w.body.changedUnderUs === '$REFPOS1[10].$PERCHPOS[1]' && /changed under this write/.test(w.body.error) && sets().length === 1 && w.body.notSent.length === 6, 'a "Value was" that is not what was read: the plan stops after that one set (it landed; nothing is undone), six never sent');
+    reset({ bareIs: true });
+    w = await W(10, U(), T({ comment: 'Pick' }));
+    check(w.body.ok === false && /quoted text/.test(w.body.error) && sets().length === 1, 'a STRING reply with the text unquoted is a refusal, not a guess');
+    reset({ badIsAt: 2 });
+    w = await W(10, U(), T({ signal: 41, comment: 'Pick', axes: win([5, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0]) }));
+    check(w.body.ok === false && sets().length === 2 && w.body.landed.length === 1 && w.body.notSent.length === 1 && !w.body.leftDisabled && /The rest were not sent/.test(w.body.error), 'a mismatch on the second of three sets stops there: one landed, one took wrongly, one never sent');
+
+    console.log('\n-- KCL: two writes cannot pass the check together, and a write holds off a restart --');
+    reset();
+    const slow = http.request({ host: '127.0.0.1', port: APP2, path: '/api/robot/refpos/write', method: 'POST', headers: { 'Content-Type': 'application/json', 'Content-Length': 100000 } });
+    slow.on('error', () => { /* closed at the end */ });
+    slow.write('{"ip":"127.0.0.1"');                                       // headers and the start of a body: the handler is waiting for the rest
+    await new Promise((r) => setTimeout(r, 250));
+    w = await W(10, U(), T({ comment: 'x' }));
+    check(w.status === 409 && /already running/.test(w.body.error) && sets().length === 0, 'a second write that arrives while the first is still sending its body is refused: the flag is taken before the body is read');
+    slow.destroy();
+    await new Promise((r) => setTimeout(r, 300));
+    w = await W(10, U(), T({ comment: 'x' }));
+    check(w.status === 200 && w.body.ok === true, 'and once that connection is gone the next write runs (the flag is released)');
+
+    {
+      const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fs-kcl-data-'));
+      const inst = spawnBridge(8658, { FANUCSTUDIO_LAUNCHER: path.join(dataDir, 'launcher.js'), FANUCSTUDIO_DATA: dataDir });
+      await new Promise((r) => setTimeout(r, 900));
+      try {
+        reset({ delaySet: 900 });
+        const slowWrite = fetch('http://127.0.0.1:8658/api/robot/refpos/write', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ip: '127.0.0.1', slot: 10, before: U(), after: T({ comment: 'x' }) }) }).then((r) => r.json());
+        await new Promise((r) => setTimeout(r, 400));
+        const rs = await fetch('http://127.0.0.1:8658/api/bridge/restart', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+        const un = await fetch('http://127.0.0.1:8658/api/bridge/uninstall', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+        check(rs.status === 409 && un.status === 409, 'a reference position write counts as a robot write: restart and uninstall answer 409 while it runs (' + rs.status + ', ' + un.status + ')');
+        const done = await slowWrite;
+        check(done.ok === true, 'and the write itself finishes and answers');
+      } finally {
+        inst.child.kill();
+        try { fs.rmSync(dataDir, { recursive: true, force: true }); } catch (e) { /* temp dir */ }
+        try { fs.rmSync(inst.dir, { recursive: true, force: true }); } catch (e) { /* temp dir */ }
+      }
+    }
+
     // one write at a time
     reset({ delayShow: 400 });
     const [a, b] = await Promise.all([
@@ -229,6 +370,167 @@ async function kclTests() {
     mock.close();
     try { snaps().filter((f) => !snapsAtStart.has(f)).forEach((f) => fs.unlinkSync(path.join(PRE, f))); } catch (e) { /* tidy only */ }
     try { fs.rmSync(state2, { recursive: true, force: true }); } catch (e) { /* temp dir */ }
+  }
+}
+
+/* ---- a bridge whose own files changed on disk since it started ---- */
+async function staleTests() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fs-stale-app-'));
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), 'fs-stale-state-'));
+  const root = path.join(__dirname, '..');
+  fs.copyFileSync(path.join(root, 'server.js'), path.join(dir, 'server.js'));
+  fs.cpSync(path.join(root, 'lib'), path.join(dir, 'lib'), { recursive: true });
+  fs.cpSync(path.join(root, 'js'), path.join(dir, 'js'), { recursive: true });
+  const port = 8665;
+  const child = spawn(process.execPath, [path.join(dir, 'server.js'), String(port)], { stdio: 'ignore', env: Object.assign({}, process.env, { FANUCSTUDIO_STATE: state }) });
+  await new Promise((r) => setTimeout(r, 900));
+  const base = 'http://127.0.0.1:' + port;
+  const post = async (url, body) => { const r = await fetch(base + url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }); return { status: r.status, body: await r.json() }; };
+  try {
+    console.log('\n-- the bridge notices its own files changing on disk --');
+    let ping = await fetch(base + '/api/ping').then((r) => r.json());
+    check(ping.ok && !ping.stale && ping.staleFiles === undefined, 'untouched: ping says nothing about staleness');
+    const w0 = await post('/api/robot/refpos/write', { ip: '127.0.0.1:1', slot: 1, before: {}, after: {} });
+    check(!w0.body.stale, 'and a write is not refused for that reason (' + w0.status + ')');
+    // an edit with no version bump, as a developer's would be
+    const kcl = path.join(dir, 'lib', 'kcl.js');
+    fs.appendFileSync(kcl, '\n// changed after the bridge started\n');
+    const future = new Date(Date.now() + 5000);
+    fs.utimesSync(kcl, future, future);
+    ping = await fetch(base + '/api/ping').then((r) => r.json());
+    check(ping.stale === true && Array.isArray(ping.staleFiles) && ping.staleFiles.join() === 'lib/kcl.js', 'ping reports stale: true and names the file (' + JSON.stringify(ping.staleFiles) + ')');
+    const ver = /FANUC_STUDIO_BUILD\s*=\s*'([^']*)'/.exec(fs.readFileSync(path.join(dir, 'js', 'version.js'), 'utf8'));
+    check(ver && ping.build === ver[1] && !JSON.stringify(ping).includes(state), 'the build number alone still agrees (it would have said nothing was wrong), and no absolute path is named');
+    for (const [url, body] of [['/api/robot/refpos/write', { ip: '127.0.0.1:1', slot: 1, before: {}, after: {} }], ['/api/robot/upload', { ip: '127.0.0.1:1', name: 'A.LS', content: 'x' }], ['/api/robot/delete', { ip: '127.0.0.1:1', name: 'A' }], ['/api/robot/comment', { ip: '127.0.0.1:1' }], ['/api/robot/regvalue', { ip: '127.0.0.1:1' }]]) {
+      const r = await post(url, body);
+      check(r.status === 409 && r.body.stale === true && r.body.sentAny === false && /own files changed on disk since it started/.test(r.body.error) && /restart it/.test(r.body.error), url + ' -> 409, nothing sent, "restart it"');
+    }
+    const rd = await fetch(base + '/api/robot/refpos?ip=127.0.0.1:1');
+    check(rd.status !== 409, 'reads are not blocked (' + rd.status + ')');
+    fs.unlinkSync(kcl);
+    ping = await fetch(base + '/api/ping').then((r) => r.json());
+    check(ping.stale === true && ping.staleFiles.includes('lib/kcl.js'), 'a loaded file that has gone is stale too');
+  } finally {
+    child.kill();
+    try { fs.rmSync(dir, { recursive: true, force: true }); fs.rmSync(state, { recursive: true, force: true }); } catch (e) { /* temp dirs */ }
+  }
+}
+
+/* ---- SimBot's page: one file, from where the bridge's owner says, nothing bundled ----
+ * A bridge per case so the environment and settings.json can differ. */
+async function simbotTests() {
+  const http = require('http');
+  const mk = (port, env, settings) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fs-simbot-state-'));
+    if (settings) fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify(settings));
+    const child = spawn(process.execPath, [path.join(__dirname, '..', 'server.js'), String(port)], { stdio: 'ignore', env: Object.assign({}, process.env, { FANUCSTUDIO_STATE: dir }, env || {}) });
+    return { child, dir, port, base: 'http://127.0.0.1:' + port };
+  };
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'fs-simbot-file-'));
+  const page = path.join(tmp, 'SimBot.html'), other = path.join(tmp, 'Other.html'), sub = path.join(tmp, 'sub', 'SimBot.html');
+  fs.writeFileSync(page, '<!doctype html><title>SimBot one</title>');
+  fs.writeFileSync(other, 'x');
+  fs.mkdirSync(path.dirname(sub));
+  fs.mkdirSync(path.join(tmp, 'dir', 'SimBot.html'), { recursive: true });       // a directory with the right name
+  const viaEnv = mk(8659, { FANUCSTUDIO_SIMBOT: page });
+  const bare = mk(8660, { FANUCSTUDIO_SIMBOT: '' });                               // env set but empty: the sibling checkout, which this repo does not have beside it in a test tmp
+  const noFile = mk(8661, { FANUCSTUDIO_SIMBOT: path.join(tmp, 'gone', 'SimBot.html') });
+  const cfg = mk(8662, {}, { simbot: page });
+  const set = mk(8663, { FANUCSTUDIO_SIMBOT: path.join(tmp, 'nothing', 'SimBot.html') });
+  await new Promise((r) => setTimeout(r, 900));
+  const req = (base, method, url, headers, body) => new Promise((resolve, reject) => {
+    const u = new URL(base + url);
+    const r = http.request({ host: u.hostname, port: u.port, path: u.pathname + u.search, method, headers: headers || {} }, (res) => {
+      let d = '';
+      res.on('data', (c) => { d += c; });
+      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, text: d }));
+    });
+    r.on('error', reject);
+    if (body !== undefined) r.write(body);
+    r.end();
+  });
+  const J = { 'Content-Type': 'application/json' };
+  const post = (b, path2, headers, bodyObj) => req(b.base, 'POST', '/api/simbot/path', Object.assign({}, J, headers || {}), JSON.stringify(bodyObj));
+  try {
+    console.log('\n-- SimBot: served from where the owner says --');
+    let r = await req(viaEnv.base, 'GET', '/simbot/SimBot.html');
+    check(r.status === 200 && /SimBot one/.test(r.text) && /text\/html/.test(r.headers['content-type']) && /no-store/.test(r.headers['cache-control']), 'FANUCSTUDIO_SIMBOT names the file: it is served as HTML, not cached');
+    fs.writeFileSync(page, '<!doctype html><title>SimBot two</title>');
+    r = await req(viaEnv.base, 'GET', '/simbot/SimBot.html');
+    check(/SimBot two/.test(r.text), 'it is read fresh each time: a rebuilt SimBot shows on the next open');
+    r = await req(viaEnv.base, 'POST', '/simbot/SimBot.html', J, '{}');
+    check(r.status === 405 && /GET/.test(r.headers.allow || ''), 'GET only: a POST is a 405');
+    r = await req(viaEnv.base, 'GET', '/simbot/Other.html');
+    check(r.status !== 200 || !/SimBot/.test(r.text), 'there is one route and one file: nothing else under /simbot/ is served');
+    r = await req(viaEnv.base, 'GET', '/simbot/..%2FOther.html');
+    check(!/^x$/.test(r.text), 'a path out of the folder serves nothing');
+    const info = JSON.parse((await req(viaEnv.base, 'GET', '/api/simbot')).text);
+    check(info.found === true && info.source === 'env' && info.path === path.resolve(page), '/api/simbot says where it looked and that it was found, by env');
+    const lan = { 'Sec-Fetch-Site': 'cross-site' };
+    const infoLan = JSON.parse((await req(viaEnv.base, 'GET', '/api/simbot', lan)).text);
+    check(infoLan.found === true && infoLan.path === undefined && !JSON.stringify(infoLan).includes(tmp), '/api/simbot for a page that is not this PC\'s own: found or not, and no path (it carries the user name)');
+    const missLan = await req(noFile.base, 'GET', '/simbot/SimBot.html', lan);
+    check(missLan.status === 404 && !missLan.text.includes(tmp) && /not found on the PC running the bridge/.test(missLan.text), 'the 404 for such a page names no path either');
+    r = await req(noFile.base, 'GET', '/simbot/SimBot.html');
+    const miss = JSON.parse(r.text);
+    check(r.status === 404 && miss.error.includes(path.join(tmp, 'gone', 'SimBot.html')), 'a missing file is a 404 that names the path it tried (' + r.status + ')');
+    const infoGone = JSON.parse((await req(noFile.base, 'GET', '/api/simbot')).text);
+    check(infoGone.found === false && infoGone.path === path.join(tmp, 'gone', 'SimBot.html'), 'and /api/simbot says not found, with that path');
+    const infoCfg = JSON.parse((await req(cfg.base, 'GET', '/api/simbot')).text);
+    check(infoCfg.found && infoCfg.source === 'settings' && /SimBot two/.test((await req(cfg.base, 'GET', '/simbot/SimBot.html')).text), 'settings.json "simbot" is used when the environment says nothing');
+    const infoSib = JSON.parse((await req(bare.base, 'GET', '/api/simbot')).text);
+    check(infoSib.source === 'sibling' && /SimBot[\\/]SimBot\.html$/i.test(infoSib.path) && path.dirname(path.dirname(infoSib.path)) === path.dirname(path.join(__dirname, '..')), 'with neither, the sibling checkout beside this folder is the only place tried');
+
+    console.log('\n-- SimBot: saving the path (this PC, same origin, JSON, an existing SimBot.html) --');
+    r = await post(set, null, null, { path: page });
+    check(r.status === 200 && JSON.parse(r.text).found === false && JSON.parse(r.text).overriddenByEnv === true, 'a good path is saved, and the answer says the environment still wins (it names another file)');
+    check(JSON.parse(fs.readFileSync(path.join(set.dir, 'settings.json'), 'utf8')).simbot === path.resolve(page), 'it is in settings.json as the full path');
+    const none = mk(8664, {});
+    await new Promise((x) => setTimeout(x, 600));
+    try {
+      const sib = JSON.parse((await req(none.base, 'GET', '/api/simbot')).text);
+      r = await post(none, null, null, { path: page });
+      const after = JSON.parse(r.text);
+      check(r.status === 200 && after.ok && after.found && after.source === 'settings', 'with no environment the saved path is what is served next');
+      check(/SimBot two/.test((await req(none.base, 'GET', '/simbot/SimBot.html')).text), 'and the page is there at once');
+      const refuse = async (what, bodyObj, headers, st) => {
+        const before = fs.readFileSync(path.join(none.dir, 'settings.json'), 'utf8');
+        const x = await post(none, null, headers, bodyObj);
+        const same = fs.readFileSync(path.join(none.dir, 'settings.json'), 'utf8') === before;
+        check(x.status === st && same, what + ' (' + x.status + ', settings unchanged)');
+      };
+      await refuse('a foreign Origin is refused', { path: page }, { Origin: 'http://evil.example' }, 403);
+      await refuse('a cross-site fetch is refused', { path: page }, { Origin: 'http://127.0.0.1:' + none.port, 'Sec-Fetch-Site': 'cross-site' }, 403);
+      const form = await req(none.base, 'POST', '/api/simbot/path', { 'Content-Type': 'text/plain' }, JSON.stringify({ path: page }));
+      check(form.status === 403, 'a non-JSON content type (a form post) is refused (' + form.status + ')');
+      await refuse('a file not named SimBot.html is refused', { path: other }, null, 400);
+      await refuse('a path that does not exist is refused', { path: path.join(tmp, 'nowhere', 'SimBot.html') }, null, 400);
+      await refuse('a directory named SimBot.html is refused', { path: path.join(tmp, 'dir', 'SimBot.html') }, null, 400);
+      await refuse('a relative path is refused', { path: 'SimBot.html' }, null, 400);
+      await refuse('a path with a line break is refused', { path: page + '\n' + other }, null, 400);
+      await refuse('no path, or one that is not text, is refused', { path: 5 }, null, 400);
+      const q = await post(none, null, null, { path: '"' + sub + '"' });
+      check(q.status === 400, 'a quoted path to a file that is not there is still refused (' + q.status + ')');
+      fs.writeFileSync(sub, 'x');
+      const q2 = await post(none, null, null, { path: '"' + sub + '"' });
+      check(q2.status === 200 && JSON.parse(q2.text).path === path.resolve(sub), 'a path pasted with quotes (Copy as path) is taken once the file exists');
+      void sib;
+    } finally {
+      none.child.kill();
+      try { fs.rmSync(none.dir, { recursive: true, force: true }); } catch (e) { /* temp dir */ }
+    }
+    console.log('\n-- SimBot: not bundled --');
+    const appFiles = fs.readFileSync(path.join(__dirname, '..', 'tools', 'build-release.js'), 'utf8');
+    check(!/SimBot\.html/i.test(appFiles) && !fs.existsSync(path.join(__dirname, '..', 'SimBot.html')) && !fs.existsSync(path.join(__dirname, '..', 'js', 'SimBot.html')), 'SimBot.html is in no release whitelist and not in this folder');
+    const sync = fs.readFileSync(path.join(__dirname, '..', 'tools', 'sync-simbot.js'), 'utf8');
+    check(!/copyFileSync|SimBot\.html/.test(sync), 'tools/sync-simbot.js copies no SimBot.html');
+    console.log('\n-- the bridge says which build it is --');
+    const ping = JSON.parse((await req(viaEnv.base, 'GET', '/api/ping')).text);
+    const ver = /FANUC_STUDIO_BUILD\s*=\s*'([^']*)'/.exec(fs.readFileSync(path.join(__dirname, '..', 'js', 'version.js'), 'utf8'));
+    check(ping.ok && ver && ping.build === ver[1], 'ping carries the build it started with, the page\'s own (' + ping.build + ')');
+  } finally {
+    [viaEnv, bare, noFile, cfg, set].forEach((x) => { x.child.kill(); try { fs.rmSync(x.dir, { recursive: true, force: true }); } catch (e) { /* temp dir */ } });
+    try { fs.rmSync(tmp, { recursive: true, force: true }); } catch (e) { /* temp dir */ }
   }
 }
 
@@ -531,6 +833,8 @@ async function kclTests() {
       check(rv.status === 400, 'regvalue refuses ' + JSON.stringify(v) + ' before touching the robot (status ' + rv.status + ')');
     }
     await kclTests();
+    await simbotTests();
+    await staleTests();
   } catch (e) {
     failures++;
     console.error('FAIL  unexpected error: ' + (e.stack || e.message));

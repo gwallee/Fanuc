@@ -104,6 +104,239 @@ report before the next.
    DO), what-if edits marked as the user's, and with a robot connected the
    predicted signal beside the real DO from `IOSTATE.DG`.
 5. Reference position read/write on a robot through the bridge.
+6. Launch SimBot from FanucStudio, loaded with the library and kept in sync
+   (2026-12-01, Brian: the Path panel is not what he pictured; he wants
+   SimBot's own screen for visualising). Do NOT extend the Path panel or
+   `js/robotview.js` for this.
+7. Reference position builder in SimBot (give some poses, get the window), the
+   result sent back to FanucStudio.
+
+### Slice 6: launch SimBot, loaded and kept in sync (2026-12-01)
+
+Brief (from Brian via the parent session): stop for review after it.
+
+1. Bundle: `tools/sync-simbot.js` also copies SimBot's built `SimBot.html` to
+   `sim/SimBot.html` (SimBot commit recorded; `--check` covers it); `sim` added to
+   `APP_FILES` in `tools/build-release.js`; `sw.js` must not precache it.
+2. Header button "SimBot" next to Phone, enabled when the active library has a
+   program. `window.open('sim/SimBot.html', <fixed name>)`; a second click reuses and
+   focuses the open window.
+3. Handshake, window to window (works from file:// and the bridge):
+   SimBot (when it has a `window.opener`) posts `{type:'simbot.ready', v:1}` once
+   loaded; FanucStudio answers `{type:'simbot.workspace', v:1, workspace}` in SimBot's
+   own workspace format (`src/workspace.js`: version, name, files, settings, edits);
+   SimBot runs `validateWorkspace` and `openWorkspace(ws, 'Loaded from FanucStudio: <lib>')`.
+   Files: every program of the active library as `<NAME>.LS` (the unsaved draft from
+   `state.editDrafts` where there is one) plus the RAW text of the data files SimBot
+   understands: POSREG.VA, NUMREG.VA, FRAME.DG, SYMOTN.VA, CURPOS.DG, DCSVRFY.DG and
+   the `$REFPOS1` block of SYSTEM.VA only. FanucStudio keeps these parsed today, so the
+   raw text is kept too, per library. Built by a pure function in `js/simkit.js`
+   (tested in `test/sim-tests.js`).
+4. Sync while the window is open: full workspace on library switch; on program
+   save/import/delete or a draft change (debounced ~800 ms) only the changed files,
+   `{type:'simbot.files', v:1, files, removed}`. SimBot replaces those files and
+   reruns but keeps the camera, the chosen entry program if it still exists and the
+   user's hand edits (it does not go through `openWorkspace`, which resets `edits`).
+   Nothing is sent when the window is closed.
+5. Trust: SimBot acts only on messages whose `event.source` is `window.opener`;
+   FanucStudio only on messages from the window it opened; both validate payloads as
+   untrusted. With no opener SimBot behaves exactly as today (standalone, off a controller).
+6. SimBot changes go in `src/viewer.js`, then `node tools/build.mjs`, SimBot's tests,
+   re-sync. No commits without Brian's say-so.
+
+**Built (2026-12-01), uncommitted, awaiting review:**
+
+- `tools/sync-simbot.js` also writes `sim/SimBot.html` (SimBot's built bundle, a comment after the doctype
+  records the SimBot commit, `+uncommitted` while SimBot has uncommitted sources or bundle); `--check` covers
+  it. `sim` is in `APP_FILES` (`tools/build-release.js`; `tools/test-release.js` passes). `sw.js` skips `/sim/`
+  (it is network-first and would otherwise cache the 4 MB file on first open: there is no precache list).
+- Header button **SimBot** (`#btn-simbot`, before Phone; Phone is hidden off the bridge, this works from
+  file://), disabled with no program in the library. `window.open('sim/SimBot.html', 'fanucstudio-simbot')`; a
+  second click focuses the window and re-checks for changes; a blocked popup says so.
+- Handshake and sync in `js/app.js` ("the SimBot window"): `simbot.ready` -> `simbot.workspace` (full);
+  `render()` and the editor's input handler call `simbotSchedule()` (800 ms debounce) -> `simbot.files`
+  (`SimKit.filesDelta` against what SimBot was last sent). A library switch sends the new library whole; to a
+  library with no programs (SimBot refuses an empty workspace) it sends the removal of everything. Nothing is
+  sent while the window is closed. Only messages whose `source` is the opened window (and, over http, whose
+  origin is this page's) are acted on.
+- `js/simkit.js`: `buildWorkspace` (pure; SimBot's workspace format; names SimBot would refuse are left out),
+  `filesDelta`, `refposVa`, `trimSymotn`; `bundleFromTexts` keeps `raw` text of POSREG.VA, NUMREG.VA, FRAME.DG,
+  CURPOS.DG, DCSVRFY.DG and a cut-down SYMOTN.VA (only the lines SimBot's `parseSymotn` reads: 667 KB -> 3.7 KB,
+  same answer on 24 controllers' files). `SIM_FILES` reads posreg/numreg/dcsvrfy too. Raw text is stored per
+  library in `fanuc-tp-studio.simraw.v1.<lib>` (~66 KB for testdata; its own key, so a full browser loses the
+  raw files and never the parsed sim data). A connected robot's "Read model from robot" now also reads
+  POSREG.VA and NUMREG.VA (5 read-only files, on the click).
+- **Deviation from the brief:** SYSTEM.VA's `$REFPOS1` block is NOT kept as raw text. It is written out of the
+  parsed positions when a workspace is built (`refposVa`, SYSTEM.VA's own layout, same numbers FanucStudio
+  shows). That is the one path that also covers a robot library whose positions came over KCL (no raw text
+  exists), and it is 14 KB for 15 positions instead of up to ~85 KB raw. FanucStudio's what-ifs
+  (`refEdits`/`refTyped`) are not sent: SimBot has its own `edits.refpos`.
+- SimBot (uncommitted): `src/workspace.js` `acceptHostWorkspace` / `acceptHostFiles` (names are plain
+  `*.LS|VA|DG`, no separators; non-text dropped and counted; caps; settings from the sender ignored);
+  `src/viewer.js` `opener` block: ready post (after the page is wired), one `message` listener that asks
+  `fromHost` first (source === opener, origin over http), `hostOpenWorkspace` (resetLoaded + openWorkspace, nothing
+  kept in SimBot's storage while hosted), `hostUpdateFiles` (replaces files, keeps camera, chosen entry if it
+  still exists, hand edits; `applyEdits()` again when a data file changed); with an opener it skips restoring
+  last visit's workspace; with none it is exactly as before. `tools/test_workspace.mjs` has the validator
+  tests and a guard that the listener keeps its source check. 23 of 23 SimBot suites pass.
+- Tests: `test/sim-tests.js` "the library as a SimBot workspace" (raw files, SYMOTN cut equivalence on
+  every SYMOTN.VA found, `$REFPOS1` round trip, workspace shape, drafts, names, SimBot's own
+  `acceptHostWorkspace` run on it, deltas); `tools/sync-simbot.js --check` in the same file.
+- Browser (real Chromium through Playwright, two windows; the in-app Browser pane cannot open a second window,
+  it navigates its one tab, so it could not be used for this): over the bridge 31 checks and from file:// (no
+  bridge, backup picked as a folder in the browser, which also covers the `importFiles` path) 12 checks, all
+  passing. Seen: programs, PR (200), R (400), frames, the backup's robot, DCS zones and 15 reference positions
+  arrive; a second click opens nothing; a draft edit changes SimBot's move count after ~0.8 s as ONE message with
+  ONE file; SimBot keeps its camera, the entry the user chose and a hand-edited R[101]; the picture of an
+  unrelated program does not change; import adds, Remove deletes, a library switch empties/refills; a window
+  holding a real handle to SimBot but not its opener has a workspace and a file update ignored, and FanucStudio
+  ignores a `ready` from a window it did not open; SimBot opened alone does not wait for anything; no request
+  leaves the PC except FanucStudio's own Google Fonts links (in index.html since the first commit).
+- Known limits: two files that declare the same `/PROG` name (testdata has `__auto.ls` and `__auto - Copy.ls`)
+  are one program in SimBot (62 vs 63); editing one of them drops the other from SimBot until the next full
+  send. A robot library has SimBot data only after "Read model from robot" (SimBot opens with programs only and
+  a toast says what is missing). Not verified: a real robot (none used), touch, other browsers, a popup blocker
+  on the real desktop browser (the button reports it), a library of ~1100 programs (the diff is a string
+  comparison per file on every render; not timed at that size).
+- Not done (not in the brief): sending FanucStudio's what-ifs, SimBot -> FanucStudio messages (slice 7), CLAUDE.md
+  map lines for `sim/` and the SimBot window (not edited: it is for Brian to approve).
+
+**Rework (2026-12-01, Brian): SimBot is NOT bundled.** Item 1 above and the first two "Built" bullets are history: there is
+no `sim/SimBot.html`, `tools/sync-simbot.js` copies nothing but the logic modules, `sim` is not in `APP_FILES`. The button opens
+a SimBot kept elsewhere:
+
+- Where: `FANUCSTUDIO_SIMBOT` (env, a full path) overrides `"simbot"` in settings.json (a full path), else the sibling checkout
+  `..\SimBot\SimBot.html` beside this folder. Nothing else is guessed; nothing is downloaded; nothing is written into ROOT.
+- Under the bridge: `GET /simbot/SimBot.html` serves that ONE file, read from disk each time (`no-store`; a rebuilt SimBot shows on
+  the next open), GET only (405 otherwise), on the bridge's own origin. SimBot's storage keys (`simbot.settings.v1`,
+  `simbot.workspace.v1`) cannot collide with `fanuc-tp-studio.*` (checked in both sources; and hosted from here SimBot keeps nothing).
+  `GET /api/simbot` says `{path, found, source}`.
+- From file://: the path is kept in localStorage (`fanuc-tp-studio.simbotpath.v1`) and opened as a file URL, else the sibling checkout
+  relative to the page.
+- Missing or unreadable: the button stays; the click says "not found at <path tried>" and asks for the full path. Under the bridge the
+  answer goes to `POST /api/simbot/path` (loopback + same-origin + JSON; only an existing FILE whose path is absolute and ends in
+  `SimBot.html`; saved to settings.json; the answer says when the environment still overrides it). Off the bridge it is kept in the browser.
+- If SimBot never sends `simbot.ready` within 6 s the page says this SimBot is too old to load the library and must be rebuilt.
+- Handshake, workspace, sync and trust rules of slice 6 stand.
+- Tests: `test/server-tests.js` (route, env/settings/sibling, fresh read, GET only, 404 naming the path, every refusal of the path
+  endpoint, nothing bundled); Playwright (scratchpad, not committed): bridge route, a stub that never says ready, file gone, file://
+  sibling, a path kept in the browser, a missing file, an old SimBot; plus the 31-check two-window run over the new route.
+
+### Slice 7: reference position builder (SimBot; result back to FanucStudio)
+
+Brief (stop for review after slice 6 first; built 2026-12-01, see "Built" below):
+
+- `fitRefPos(points, opts)` in SimBot's `src/refpos.js`, with tests. Points:
+  `[{joints:[6 pendant deg], must:'on'|'off', label}]`; opts: `margin` (deg on every
+  checked axis), `skip` (axes not checked). Checked axis: value = midpoint of the ON
+  points' min and max, tol = half the span + margin. A skipped axis keeps the first ON
+  point's value and a tolerance wide enough to cover its travel (the controller has no
+  per-axis switch). Angles as given, never wrapped. Findings: an OFF point inside the
+  window (no single reference position can separate it: the window is already the
+  tightest box holding the ON points); for OFF points outside, the clearance in degrees
+  and the deciding axis, and `maxMargin`; a warning when an unskipped axis spans > 90 deg.
+- `windowEnvelope(rp, fk, frame)`: sample the joint box (low/mid/high per checked axis,
+  clamped to travel; more on a skipped or very wide axis) through FK; tool-point extents
+  in the chosen UFRAME/UTOOL (min/max X Y Z, size mm, farthest distance from the centre
+  pose) and the sample points for drawing.
+- SimBot Reference Positions panel, "Build from points": Add this pose (however the arm
+  got there), Add PR… (joint PR directly; Cartesian through IK in the active UF/UT with
+  its own config), per-row label / tool point XYZ / must-be-ON-or-OFF / remove / click to
+  go there; margin and per-axis "don't check"; live result (angle ± tol, envelope size,
+  each point's clearance, conflicts, `maxMargin`); the points and envelope in the 3D view;
+  "Keep as reference position N" (N = first untaught slot) as a what-if through
+  `edits.refpos` (taught), point list kept with the workspace edits (no version bump);
+  "Send to FanucStudio" only when opened from FanucStudio:
+  `{type:'simbot.refpos', v:1, position:{id, comment, enabled, axes:[{value,tol}x6]}}`.
+- FanucStudio: validate (id integer 1..64, six axes, finite, tol >= 0), store as a
+  what-if (`refTyped` / `refEdits`), select it on the Positions tab, toast. Writing to a
+  robot stays the existing "Send to robot…" with every check; `lib/kcl.js` is not touched
+  or widened; the DO number, comment and At Perch are still set on the pendant, and the UI
+  says so next to a built position.
+
+**Spec change (2026-12-01, Brian): the builder works in coordinates, with no PRs.** "Add PR…" is dropped. Replace the
+"Add this pose / Add PR…" panel above with:
+
+- An **Add point** row: X Y Z W P R, a UF/UT picker (default: the active pair), or paste six numbers. Blank W P R means the current
+  tool orientation. The arm configuration defaults to the one nearest the current pose, is shown and can be changed per point.
+- A typed point keeps its coordinates and its frame pair and is re-solved (IK) when the frame or the model changes; a point that is
+  unreachable is left out of the fit and says so.
+- **Add this pose** captures joints, as before. Rows are editable in place. `fitRefPos` is unchanged. Nothing writes a robot or a POSREG.
+- Everything else of the original slice 7 stands (`fitRefPos`, `windowEnvelope`, the builder panel in SimBot, "Send to FanucStudio"
+  `{type:'simbot.refpos', v:1, position:{id, comment, enabled, axes:[{value,tol} x6]}}`, FanucStudio's validation, what-if storage,
+  selection and toast). The last bullet's "`lib/kcl.js` is not touched or widened; the DO number, comment and At Perch are set on the
+  pendant" is superseded: the app now writes the DO number and the comment (see "Reference positions: what the app writes"); At Perch
+  and the output type are still set on the pendant. Not started.
+
+**Built (2026-12-01), uncommitted in both repos, awaiting review. No robot, no register, no file outside the repos was touched.**
+
+Second spec change (via the parent session, same day): the position sent back also carries the **DO number and the name**, since the app
+writes them now; the message is `{type:'simbot.refpos', v:1, position:{id, comment, signal, enabled, axes:[{value,tol} x6]}}` and
+FanucStudio validates it with the rules of a hand edit.
+
+SimBot (all new code is in files that stay plain ES modules and flatten into `SimBot.html`; the bundle is rebuilt):
+
+- `src/refpos.js`: `fitRefPos(points, opts)` and `windowEnvelope(rp, fk, frame, opts)` as briefed. The window is the span of the ON points
+  (midpoint, half the span) plus a margin; a skipped axis keeps the first ON point's value with a window covering its travel; angles
+  are never wrapped (350 and -10 are 360 apart). An OFF point inside the tightest box is a finding (`off-inside`: no window can do
+  it), never "fixed" by shrinking the window; outside it, the clearance and deciding axis, and `maxMargin` = the smallest room over
+  the OFF points (exact: 0.01 under it every OFF point is outside, 0.01 over it one is not). `margin-too-big` and `wide-axis` (> 90
+  degrees) findings. A 1e-9 degree guard keeps an ON point at the extreme inside its own window. The envelope samples low/middle/high
+  per window axis (five on a window wider than 90 degrees, three over the sample budget; an unchecked axis across its travel),
+  clamped to travel, through the caller's FK, and reports min/max/size in the chosen frame, the diagonal, the farthest sample from the
+  centre pose, and the sample points for drawing.
+- `src/refbuild.js` (new): the points and the message. A point is `pose` (captured joints) or `coords` (X Y Z W P R **kept as typed**
+  with its UF/UT, an arm configuration `N U T, 0, 0, 0` and the seed joints it unwinds toward). `rbSolve` re-solves a typed point
+  whenever it is needed, so a frame or model change moves it; it reports `ok` / `limit` / `config` / `far` and a point it cannot solve is
+  left out of the fit with the reason, never replaced by something nearby. `rbAddCoords` fills blank W P R from the tool's current
+  orientation in that frame and defaults the configuration to the one nearest the arm now. `rbToggleConfig`, `rbClean` (storage and
+  workspace input is treated as hand-edited: malformed points are dropped not repaired, caps, labels stripped of control
+  characters), `rbMessage` (checks the same rules FanucStudio applies; values to a thousandth of a degree and the window rounded UP
+  by half a thousandth plus, so rounding the centre never pushes an ON point out).
+- `src/viewer.js` / `src/index.html`: a **Build a reference position** panel in the Position group. Add point row (X Y Z W P R,
+  UF/UT picker defaulting to the active pair until one is picked, a paste field for `X Y Z [W P R] [name]`, ON/OFF), **Add this
+  pose**; rows editable in place (name, ON/OFF, every number, frame pair, the three configuration letters, remove; the dot puts
+  the arm there); margin; per-axis **don't check**; a live result (window per axis, the envelope in mm, each point's clearance, the
+  margin ceiling, the findings in words); points, the sampled envelope and its box drawn in the 3D view; slot / name / DO / "enabled when
+  sent"; **Keep here** (a what-if through `edits.refpos`, always enabled so it can be seen working; refuses a slot taught on the
+  controller) and **Send to FanucStudio** (only when opened from FanucStudio; checked by `rbMessage`; posted to the opener only).
+  The points ride in `edits.refbuild` of the workspace (`workspace.js`: no version bump; an older workspace has none). The UF/UT
+  pickers of the build always list 0.
+- Tests: `tools/test_refbuild.mjs` (73 checks: the fit's properties, exactness of `maxMargin`, 300 random fits, OFF-inside, skipped axes,
+  envelope against a known map, a user frame, a turned frame, the sample budget, the real arm; typed points solving back to the joints
+  that made them, blank W P R, frame change, the other wrist flip, unreachable, storage sanitising, the message and its rounding,
+  the workspace round trip). SimBot: 24 of 24 suites.
+
+FanucStudio:
+
+- `js/simkit.js`: `refValidatePosition(pos, {maxDo})` (slot 1..64, six finite axes, window 0..720, angle within 720, `enabled` boolean,
+  DO a whole number from 0 up to the highest DO the library has, name by the hand-edit rule, an enabled position needs a window on some
+  axis) and `refFromBuilder(sim, pos)` (an EDIT of the slot when the list has a row for it, taught or unused, so the robot's own
+  copy stays the original; a made-up position when there is no row; refused for a slot whose listing could not be parsed).
+- `js/app.js` `simbotRefpos`: acted on only for a message from the SimBot window this page opened (the existing source/origin check),
+  validated, stored as a what-if (`refEdits` / `refTyped`), the Positions tab selected on that slot, a toast saying nothing was sent
+  to a robot; a refusal says why and changes nothing. Writing it to a robot is the existing "Send to robot…" with every check.
+- Tests: `test/sim-tests.js` (every refusal, where it goes, and that all 300 random messages SimBot's own `rbMessage` produces
+  pass FanucStudio's validation: the two sets of rules agree). `js/sim/refpos.js` re-synced (`fitRefPos`, `windowEnvelope` are in it; FanucStudio does not use them).
+
+Verified in real Chromium (Playwright, two windows, a scratch bridge on the loopback with a fake controller; the in-app Browser pane
+cannot open a second window): 49 checks. In the SimBot window opened from FanucStudio: the panel, a typed point (blank W P R) solving
+to the arm's own pose, Add this pose, the window being the span plus the margin, the envelope in mm, OFF clearance and the margin
+ceiling, a margin that swallows an OFF point, an OFF point inside the tightest window flagged and cleared by removing it, a
+configuration letter and an in-place coordinate edit re-solving, ON/OFF toggle, paste, an unreachable point left out, missing
+X Y Z refused, don't-check J4, Keep here (listed as "yours" with its DO), slot default, **Send to FanucStudio** arriving as a what-if
+with the name, DO, enabled flag and window; forged messages (a DO of "x", a trailing-space name, slot 99, no position, another
+version) refused or ignored, and a valid one posted by anything but the SimBot window ignored; SimBot opened on its own works and
+offers no Send. The existing flows (two-window sync 31 checks, SimBot paths 14, reference positions 29 + 12) still pass.
+
+Not verified: the builder on a controller's real data (testdata is one backup's R-1000iA/80F; no other model's frames or limits
+were tried here), more than a handful of points, touch input, other browsers, 3D appearance beyond one screenshot (labels
+overlap when points are close), a library with no FRAME.DG (the pickers fall back to world), and sending to a robot (nothing here
+does; it only ever reaches FanucStudio as a what-if).
+
+Known limits: the envelope is a corner-and-middle sample (the sample count is shown), not a proof; a point typed in a frame the
+cell later redefines moves with it by design; the build is kept per SimBot workspace and, when SimBot is hosted by FanucStudio, not
+kept at all (FanucStudio holds the library and SimBot stores nothing while hosted).
 
 ### Slice 5: KCL over HTTP (verified on 317-079, V9.40, no login, 2026-11-30)
 
@@ -119,7 +352,7 @@ report before the next.
   both (fixed in SimBot, then re-synced).
 - `$PERCHPOS` / `$PERCHTOL` are radians, pendant angles, no J2/J3 coupling.
   `$DOUT_TYPE` 2 is a DO.
-- Write rules, none optional:
+- Write rules, none optional (**superseded 2026-12-01: widened, see "Reference positions: what the app writes"**):
   - only `$PERCHPOS[1..6]`, `$PERCHTOL[1..6]`, `$ENABLED` of `$REFPOS1[1..64]`;
     the variable name is built by the bridge from numbers, never page text
   - `$DOUT_TYPE`, `$DOUT_INDX`, `$ATPERCH`, `$HOMEPOS`, `$COMMENT` never written
@@ -183,6 +416,97 @@ report before the next.
   `FANUCSTUDIO_REFPOS_IGNORE_TASKS=ATSHELL` (whole names, any case, strings only; empty by default; NOT
   settable through `/api/settings` or a request body). The refusal says where to name one, the write's confirm
   box lists what is not counted, and the result says which running tasks were skipped.
+
+### Reference positions: what the app writes, and the rule that says so (2026-12-01, Brian's decision)
+
+This REPLACES the slice 5 write rules above (kept there as history). `lib/kcl.js` was widened on Brian's say-so,
+relayed by the parent session. **`CLAUDE.md` was deliberately NOT edited** (a peer asked for it, and that file is
+Brian's): its "Reference-position writes … narrowest door" hard rule still names only `$PERCHPOS`/`$PERCHTOL`/`$ENABLED`
+and is now out of date. It needs Brian's own edit; this section is the up-to-date rule until then.
+
+**The rule.** Writable, and nothing else: `$PERCHPOS[1..6]`, `$PERCHTOL[1..6]`, `$ENABLED`, `$DOUT_INDX`, `$COMMENT`
+of `$REFPOS1[1..64]`. Never `$DOUT_TYPE`, `$ATPERCH`, `$HOMEPOS`, or anything outside `$REFPOS1`. One list,
+`FIELDS` in `lib/kcl.js`, drives the plan, the request builder and the last-line filter `SAFE_SET` (which the bridge's
+own `get` wrapper also applies). Names are built from numbers; the only text that ever reaches a request is a comment,
+and it is refused (not stripped) unless it is up to 32 of letters, digits and `- _ . # / ( ) + : ,` with SINGLE spaces between
+them (no space at either end, no two in a row: the listing is read back trimmed, so an edge space could never read back as
+written; `Value was` and the baseline are compared trimmed); the bridge adds the quotes and URL-encodes it, and `SAFE_SET` allows exactly two quotes.
+
+All the earlier rules stand: probe with a read; no RUNNING task (tasks the bridge's owner names excepted); the slot is
+still the copy the page edited (`sameAs`, now also the DO number and comment, `Uninitialized` kept apart from an empty
+string); before-values saved first; each `set var` once, never retried; loopback + same-origin + JSON; one write at a time
+(`refposBusy` is taken before the body is read); counted as a robot write (restart/uninstall answer 409).
+
+**Order and failure.** angles, windows, DO number, comment, `$ENABLED` last when enabling and first when disabling. It stops at
+the first mismatch (a `Value is` that is not what was sent, a `Value was` that is not what was read, a reply without
+`Value was`), reports exactly which fields landed, which one may have and which were never sent (`landed`, `uncertain`,
+`notSent`, by position in the plan), and never continues or undoes.
+
+**An enabled slot is taken offline for a window or angle change** (review fix 1): `$ENABLED = FALSE` first, then the fields, then
+`$ENABLED = TRUE` last. Writing one field at a time would pass through windows that are neither the old nor the new one while
+its DO is live. A failure leaves the slot DISABLED and the result says so in those words (`leftDisabled`, decided from the
+read-back when there is one). **Whether the controller turns the DO OFF when `$ENABLED` goes FALSE, or leaves it at its last
+state, is unverified on hardware**, and the offline order depends on it: if it holds the last state, a write that fails part-way
+could leave the DO stuck ON. So the confirm box and the `leftDisabled` result both say the DO's state is unknown (not "not
+driven") until Brian has seen it on a controller.
+
+**DO number.** Whole number, 0 = none, at most the highest DO in IOSTATE.DG (else the bridge's fixed 9999). Refused unless the
+robot's `$DOUT_TYPE` is 2, refused while the robot's copy is enabled (disable first), refused if ANY other slot holds that DO
+number, taught or not (an untaught, disabled slot enabled later would put two positions on one DO; the slot is named), and
+refused when another slot could not be read, since it might hold it. The confirm box shows the DO's current IOSTATE name and the program lines that write it (`doWriters`).
+
+**Comment.** `Uninitialized` (a slot never written) is not an empty string; once written it cannot be put back, the confirm box
+says so, and the saved before-values record which it was.
+
+**Page-side refusals** (before anything is asked): "checked" off on an axis (no controller equivalent), an enabled position with
+every window 0, an enabled position with an angle outside the model's axis travel (not checked, and said so, with no model).
+
+**Not yet tried on a real controller** (said in the confirm box and next to the editor): INTEGER and STRING writes, `$ENABLED`,
+writes to an enabled slot, `$DOUT_INDX`/`$COMMENT` replies. Parsers are strict about all of them. The mock controller
+(`test/mock-kcl.js`) is rebuilt from a description of the real one; only `$PERCHTOL[1]` on slot 10 has been proven on 317-079.
+**Smallest hardware test, for Brian to run (nothing here touched a robot). FIRST, because the offline order depends on it:** does the
+controller turn the DO OFF when `$ENABLED` goes FALSE, or leave it at its last state? (On a spare slot with a DO that can be
+watched in IOSTATE: enable it with the arm inside the window so the DO is ON, set `$ENABLED = FALSE`, read the DO.) Then, on an
+unused, disabled slot: (1) write a comment, read the slot back; (2) write a DO number, read back, set it to 0 again, read back;
+(3) toggle `$ENABLED` on and off with DO 0, reading back each time. Save the raw `set var` reply of each.
+
+**Review fixes (item numbers from the review of the write path):** 1 offline plan for enabled slots (above); 2 the busy flag is
+taken before awaiting the body (test: a half-sent request holds off a second one); 3 a refpos write counts as a robot write
+(test: restart and uninstall answer 409 under the launcher); 4 the set reply's `Value was` is compared to the baseline;
+5 a partial or uncertain result stays on the position's editor until dismissed (not a 12-second toast); 6 **open question
+for Brian, not changed:** only a RUNNING task blocks a write. A PAUSED task (a program stopped mid-run, cell likely still
+holding position) does not. Decide whether PAUSED should block too.
+
+**Second review (same day), fixed:** the stale-bridge guard no longer trusts the build number alone (see below); comment edge spaces
+and the trimmed comparison; the DO-in-use check covers every slot; a write whose request itself failed (the bridge died, the
+connection dropped) is shown as **Outcome unknown**, not refused: fields may have been written, the panel points at the saved
+before-values and the robot is read again; `/api/simbot` and the 404 of `/simbot/SimBot.html` give the full path (it carries the
+user name) to this PC's own pages only, anyone else gets found / not found.
+
+**Unused slots (Brian).** The page keeps all 64 slots, each marked taught or unused (also for a backup's SYSTEM.VA, where an unused
+comment is `''` rather than `Uninitialized`). The table shows taught slots by default; **Show unused (N)** (remembered) lists the
+rest as dim rows. An unused slot opens the same editor with zeros; editing it makes it an edit of that slot, with the robot's own
+untaught copy as `original`, so the bridge's baseline compares a real read of the slot. "Send to robot…" appears under the existing
+conditions (the list was read from this robot over KCL: a read from a backup file clears `refFrom`). Make one from the arm pose
+always shows, takes a slot (default the first free one) and never picks a slot whose listing could not be parsed.
+
+**The empty read that looked like "none taught"** (a stale bridge answering an old way, plus two page defects): counts are now
+distinct end to end, `slots` seen, `untaught`, `unreadable` (slot numbers, with an excerpt of what the controller said), shown as
+"64 slots read, none taught" / "64 slots read, 3 could not be parsed (slots 4, 9, 12)". The section no longer returns early on an
+empty list and never shows the backup hint after a robot read. A full real 64-slot reply (63 KB, 7 taught, captured 2026-12-01 with
+Brian's approval) is `test/fixtures/kcl-show-refpos1-all.html`, with tests for it, for all 64 untaught and for a slot missing its
+tolerance rows.
+
+**Stale-bridge guard.** The bridge reads its code once; the page is served fresh. Two checks, either one is enough:
+(1) `/api/ping` carries `build`; when it differs from the page's `js/version.js` the header shows
+`bridge is build 161, page is build 164 — restart the bridge`; (2) independent of any build number, at startup the bridge records the
+size and mtime of every file it loaded from its folder plus everything under `lib/` (`SOURCE_AT_START`), compares them on every
+`/api/ping` (`stale: true`, `staleFiles`: names relative to the folder) and again at the top of every robot write endpoint (upload,
+delete, comment, regvalue, refpos/write), which answers **409** "the bridge's own files changed on disk since it started — restart
+it" before reading the body. Reads are not blocked. The header then names the files. The page also asks the bridge afresh right
+before a reference position write (so it does not rely on the answer from page load) and refuses before the confirm box. On a signed
+install the files never change, so it stays quiet. Tests: `test/server-tests.js` (a copy of the app run from a temp folder, `lib/kcl.js`
+edited with no version bump, every write route refused, a deleted file counts).
 
 ### Slice 1b: position registers (done)
 
@@ -305,6 +629,9 @@ verified in the browser and what was not.
 - [x] 3. Program path, scrubber tied to the editor line, runs on drafts (2026-11-30)
 - [x] 4. Reference positions offline (2026-11-30; connected-robot comparison moves to slice 5, which supplies the robot's positions)
 - [x] 5. Reference position read/write over KCL (2026-11-30 built on a fake controller; 2026-12-01 read-only capture and one write + restore of slot 10 on 317-079, V9.40, at Brian's go-ahead)
+- [x] 6. Launch SimBot from FanucStudio, loaded and kept in sync (2026-12-01, built and verified in Chromium; uncommitted, awaiting Brian's review)
+- [x] 6b. Rework after review (2026-12-01): SimBot not bundled (local path), unused slots, DO number + comment writes, review fixes, stale-bridge guard, 64-slot fixture. Built on fakes, nothing against a robot, uncommitted.
+- [x] 7. Reference position builder in SimBot, result sent back (coordinates, no PRs, with the DO number and name; built and verified 2026-12-01, uncommitted, awaiting review)
 
 ## Log
 
@@ -339,3 +666,15 @@ verified in the browser and what was not.
   the real reply and fixed; running-task rule now takes a bridge-owner list (ATSHELL for this cell). All four suites and SimBot's 23 pass.
   Nothing committed (FanucStudio or SimBot). Slot 10 on the robot is back to its original state; its two snapshots are in
   backups/pre-refpos.
+- 2026-12-01 slice 6 done, nothing committed in either repo, nothing sent to a robot. FanucStudio: sim/SimBot.html, the SimBot button,
+  window sync, simkit raw files + buildWorkspace, tests. SimBot (uncommitted): opener handshake in viewer.js, validators in workspace.js,
+  SimBot.html rebuilt. js/sim headers say +uncommitted again until SimBot is committed and re-synced.
+- 2026-12-01 slice 6 rework, nothing committed, nothing sent to a robot. SimBot no longer bundled (settings/env/sibling, `/simbot/SimBot.html`,
+  path endpoint). Reference positions: all 64 slots with taught/unused, Show unused, the DO number and comment now written (lib/kcl.js widened on Brian's
+  say-so; CLAUDE.md NOT edited and is out of date), enabled slots written offline, results kept until dismissed, stale-bridge guard (header + refused
+  robot writes), the full real 64-slot reply as a fixture. All four suites + SimBot 23/23 + Playwright (backup, fake controller, stale bridge, SimBot paths) pass.
+  Not verified: any real controller for the new fields, `$ENABLED` and enabled-slot writes, whether `$ENABLED = FALSE` drops the DO, a PAUSED task.
+- 2026-12-01 slice 7 built, nothing committed in either repo, no robot contact. SimBot: fitRefPos / windowEnvelope (refpos.js), refbuild.js, the Build panel, tools/test_refbuild.mjs; FanucStudio: refValidatePosition / refFromBuilder, the simbot.refpos handler, tests; js/sim re-synced. Second review of the write path fixed first (own-files stale check, comment edge spaces, DO clash on every slot, unknown outcome, LAN path redaction), build 164.
+  All four suites + the release test + SimBot 24/24 + sync --check pass; Playwright: reference positions 29 + 12, SimBot sync 31, SimBot paths 14, builder 49.
+- 2026-12-01 later: Send to robot no longer asks (Brian: tested on 317-079, works). Every refusal, the saved before-values, once-each sends and the result panel (was/is per field, kept until dismissed) stay; the confirm box's text (DO name, program lines writing it, the offline note) is gone. Also: the ref table scrolls (10 rows), Tab keeps focus across the editor's re-render, "Put the numbers back" is "Read from robot" on a robot library, the per-axis "checked" row is gone, settings.json got refposIgnoreTasks [ATSHELL] on Brian's bridge.
+- 2026-12-01 later still: the Positions tab has two columns, tables on the left and the selection's arm on the right, held there (a PR, a P and a reference position all use it, so it no longer jumps). "Import from backup…" on the reference positions: pick a backup folder, its SYSTEM.VA ($REFPOS1) and SYMOTN.VA are read in the browser; the robot is compared by name and axis travel (same / same with different travel / different / not confirmed), anything but the first two arrives DISABLED; per row a target slot, notes for a taught target, a DO already used, a DO this robot lacks, a name the controller would not take (cleaned and said), an angle outside this robot's travel; imported as what-ifs on this library's own copy of the slot, nothing sent. simkit: refImportPrepare / refImportRow / refImportRetarget / refImportTargetNotes / refImportApply / refStore; tests in sim-tests, Playwright (scratchpad) 20 checks. "Make one from the arm pose" is gone from the page (to SimBot's builder). Another session was editing js/app.js in the same period (Read button, quieter summary line): its changes are not covered here.

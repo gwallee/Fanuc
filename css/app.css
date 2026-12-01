@@ -173,6 +173,7 @@ button { font: inherit; }
 
 .brand h1 { font-size: 14px; font-weight: 600; margin: 0; letter-spacing: 0.01em; }
 .brand .build { font-size: 11px; }
+.stale-bridge { font-size: 12px; color: var(--warn); background: var(--warn-bg); border-radius: 4px; padding: 1px 8px; margin-left: 8px; }
 
 .header .spacer { flex: 1; }
 .header-actions { display: flex; align-items: center; gap: 8px; }
@@ -1985,12 +1986,50 @@ textarea.editor.call-link { cursor: pointer; }
 
 /* ---- reference positions ---- */
 .ref-table td.n { white-space: nowrap; }
+/* ten rows (27px each) under a 28px header, then it scrolls; the header stays put */
+.ref-scroll { max-height: 300px; overflow-y: auto; }
+/* tables on the left, the arm on the right (held in view); one column when narrow */
+.pos-cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(320px, 470px); gap: 18px; align-items: start; }
+.pos-cols.pos-solo { grid-template-columns: minmax(0, 1fr); }
+.pos-left { min-width: 0; }
+.pos-right { position: sticky; top: 8px; min-width: 0; }
+.data-view-stick { position: sticky; top: 0; z-index: 4; background: var(--bg, var(--panel)); padding: 4px 0; }
+.pos-right .robot-view { max-width: none; }
+.pos-right .sim-view { margin-top: 0; }
+.ref-left { min-width: 0; }
+.ref-left .ref-grid { max-width: none; }
+.ref-table td, .ref-table th { padding-left: 5px; padding-right: 5px; font-size: 12px; white-space: nowrap; }
+.ref-table td.ref-name-cell { max-width: 96px; overflow: hidden; text-overflow: ellipsis; }
+.ref-table td.reach { font-size: 11px; }
+.ref-table td.n { font-size: 11.5px; }
+.ref-table td.ref-name-cell { max-width: 88px; }
+.ref-table th { letter-spacing: 0.04em; }
+.ref-left .ref-grid { max-width: none; }
+.ref-import { margin: 8px 0; padding: 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); }
+.ref-import-head { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; font-size: 13px; }
+.ref-import-head .btn { margin-left: auto; }
+.ref-import-ok { color: var(--read); font-size: 12.5px; margin: 2px 0 4px; }
+.ref-import-scroll { max-height: 280px; overflow-y: auto; margin: 6px 0; }
+.ref-import-table td, .ref-import-table th { font-size: 12px; padding: 3px 6px; }
+.ref-import-table .ref-num { width: 52px; }
+.ref-import-notes { font-size: 11.5px; line-height: 1.3; }
+@media (max-width: 1150px) { .pos-cols { grid-template-columns: minmax(0, 1fr); } .pos-right { position: static; order: -1; } }
+.ref-table tr.pos-row td { height: 27px; box-sizing: border-box; padding-top: 0; padding-bottom: 0; vertical-align: middle; }
+.ref-table th { height: 28px; box-sizing: border-box; padding-top: 0; padding-bottom: 0; vertical-align: middle; position: sticky; top: 0; z-index: 1; }
 .ref-table tr.ref-off td { opacity: .55; }
 .ref-table td.ref-edit { color: var(--accent); font-weight: 600; }
 .ref-editor { overflow-x: auto; margin: 8px 0; padding: 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); }
 .ref-head { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 6px; font-size: 13px; }
 .ref-grid { display: grid; grid-template-columns: max-content repeat(6, minmax(64px, 1fr)); gap: 4px 8px; align-items: center; max-width: 720px; font-size: 12px; }
 .ref-grid .n { text-align: center; }
+.ref-name { width: 17em; max-width: 100%; }
+.ref-unused td { opacity: .55; }
+.ref-unused-toggle { display: inline-block; margin: 4px 0; font-size: 12px; }
+.ref-result { margin: 6px 0; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; }
+.ref-result.partial, .ref-result.refused { border-color: var(--warn); }
+.ref-result-head { display: flex; align-items: center; gap: 10px; }
+.ref-result-lines { margin: 4px 0; font-size: 12px; white-space: pre-wrap; }
+.ref-excerpts pre { max-height: 10em; overflow: auto; font-size: 11px; }
 .ref-num { width: 100%; min-width: 0; max-width: 90px; padding: 2px 4px; border: 1px solid var(--line); border-radius: 4px; background: var(--code-bg); color: var(--ink); font: 12px ui-monospace, Consolas, monospace; }
 .ref-over { color: var(--warn); font-weight: 600; }
 .ref-writers { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 6px; font-size: 12px; }

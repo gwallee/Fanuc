@@ -1,4 +1,4 @@
-/* GENERATED from SimBot 18fa97c by tools/sync-simbot.js — edit in SimBot.
+/* GENERATED from SimBot 8dfdd93 by tools/sync-simbot.js — edit in SimBot.
  * Source: SimBot src/interp.js.
  * Never edit this file: change SimBot's src/, run its tests, then re-run the tool. */
 (function (global) {

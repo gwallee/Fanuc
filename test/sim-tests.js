@@ -498,19 +498,20 @@ console.log('\n-- reference positions --');
   const t0 = process.hrtime.bigint();
   const b2 = SimKit.bundleFromTexts({ symotn: read('symotn.va'), frame: read('frame.dg'), curpos: read('curpos.dg'), system: read('system.va') }, 'testdata');
   const ms = Number(process.hrtime.bigint() - t0) / 1e6;
-  check(b2.refpos && b2.refpos.length === 15, 'SYSTEM.VA gives the 15 taught reference positions of the real cell');
+  check(b2.refpos && b2.refpos.length === 64 && b2.refpos.filter((r) => !r.unused).length === 15, 'SYSTEM.VA gives all 64 slots, 15 taught and the rest marked unused');
+  check(b2.refInfo && b2.refInfo.slots === 64 && b2.refInfo.untaught === 49 && b2.refInfo.unreadable.length === 0 && b2.refInfo.source === 'backup', 'with the counts: 64 slots, 49 untaught, none unreadable');
   check(ms < 250, 'reading all four files (a 2.3 MB SYSTEM.VA among them) takes ' + ms.toFixed(0) + ' ms');
-  check(JSON.stringify(b2.refpos).length < 20000 && !JSON.stringify(b2).includes('Storage: SHADOW'), 'what is kept is a few kilobytes of plain objects, not the system dump (' + JSON.stringify(b2.refpos).length + ' bytes)');
+  check(JSON.stringify(b2.refpos).length < 40000 && !JSON.stringify(b2).includes('Storage: SHADOW'), 'what is kept is a few kilobytes of plain objects, not the system dump (' + JSON.stringify(b2.refpos).length + ' bytes)');
   const home = b2.refpos.find((r) => r.id === 1);
   check(home.comment === 'Home' && home.signal === 33 && home.axes[1].value === -60 && home.axes[1].tol === 2 && home.axes[4].value === 20, 'Home: DO[33], J2 -60 ± 2, J5 20 (radians in the file, degrees here)');
   check(b2.refpos.find((r) => r.id === 5).axes[0].tol === 200 && b2.refpos.find((r) => r.id === 16).uop === 7, 'Transit opens J1 to 200; Left-Racks Appr is on UO[7]');
   check(SimKit.bundleFromTexts({ symotn: read('symotn.va') }, 't').refpos === null, 'a backup without SYSTEM.VA has no reference positions');
-  check(JSON.parse(JSON.stringify(b2)).refpos.length === 15, 'the stored form survives JSON');
+  check(JSON.parse(JSON.stringify(b2)).refpos.length === 64 && JSON.parse(JSON.stringify(b2)).refInfo.slots === 64, 'the stored form survives JSON');
 
   const simR = Object.assign({ lib: 'backup:testdata', rev: 2 }, b2);
   SimKit.use(simR);
-  const list = SimKit.refList(simR);
-  check(list.length === 15 && list.every((r) => SimKit.refOrigin(r) === 'backup'), 'with no edits every row shows the backup\'s numbers');
+  const fullList = SimKit.refList(simR), list = fullList.filter((r) => !r.unused);
+  check(fullList.length === 64 && list.length === 15 && fullList.every((r) => SimKit.refOrigin(r) === 'backup'), 'with no edits every row shows the backup\'s numbers (64 slots, 15 taught)');
 
   // the model against the robot: at the backup's CURPOS pose every DO in IOSTATE.DG agrees with the geometry
   const io = VA.parseIOState(P.unwrapMd(read('iostate.dg')));
@@ -533,10 +534,163 @@ console.log('\n-- reference positions --');
   check(pT.on === false && pT.agree === false && pT.worst === 'J2' && Math.abs(pT.clearance - 0.5) < 1e-9, 'moving J2 a degree off the arm with a 0.5° window drops the prediction OFF (0.5° short, on J2) while the robot says ON — a disagreement');
   check(SimKit.refNoop(simR, 16, { axes: [{}, { tol: 5 }, {}, {}, {}, {}] }) && !SimKit.refNoop(simR, 16, { axes: [{}, { tol: 4 }, {}, {}, {}, {}] }), 'an edit equal to the backup is a no-op (so it can be dropped)');
   const made = SimKit.refTeach(simR, b2.curpos.joints, 3, 'x');
-  check(made.id === 14 && made.source === 'typed' && made.axes.every((a, i) => a.value === b2.curpos.joints[i] && a.tol === 3) && !made.signal, 'a made-up position takes the first free slot (14), the arm\'s pose and the tolerance given, and no DO');
-  const sM = Object.assign({}, simR, { refTyped: [made] });
-  const lM = SimKit.refList(sM);
-  check(lM.length === 16 && SimKit.refOrigin(lM.find((r) => r.id === 14)) === 'typed', 'it is listed, marked as made up');
+  check(made.id === 14 && made.edit && !made.typed && made.edit.axes.every((a, i) => a.value === b2.curpos.joints[i] && a.tol === 3), 'a new position takes the first unused slot (14) as an EDIT of it: the arm\'s pose and the tolerance given');
+  const sM = Object.assign({}, simR, { refEdits: { 14: made.edit } });
+  const row14 = SimKit.refList(sM).find((r) => r.id === 14);
+  check(row14.original && row14.original.unused && row14.axes[0].tol === 3 && SimKit.refOrigin(row14) === 'edited', 'the robot\'s own untaught copy of slot 14 stays its original, and the row says it is edited');
+  const noRow = SimKit.refTeach(Object.assign({}, simR, { refpos: simR.refpos.filter((r) => !r.unused) }), b2.curpos.joints, 3, 'x');
+  check(noRow.id === 14 && noRow.typed && noRow.typed.source === 'typed' && !noRow.typed.signal && noRow.typed.axes[0].tol === 3, 'with no row for the slot it is made up instead');
+  check(SimKit.refTeach(simR, b2.curpos.joints, 3, 'x', 5) === null && SimKit.refTeach(simR, b2.curpos.joints, 3, 'x', 20).id === 20 && SimKit.refTeach(simR, b2.curpos.joints, 3, 'x', 65) === null, 'a wanted slot must be free: taught ones and 65 are refused');
+  const withBad = Object.assign({}, simR, { refInfo: Object.assign({}, simR.refInfo, { unreadable: [14, 15] }) });
+  check(SimKit.refTeach(withBad, b2.curpos.joints, 3, 'x').id === 18 && SimKit.refFreeSlots(withBad).indexOf(14) < 0 && SimKit.refTeach(withBad, b2.curpos.joints, 3, 'x', 14) === null, 'an unreadable slot is never chosen: it may hold anything');
+  const full = Object.assign({}, simR, { refpos: Array.from({ length: 64 }, (_, i) => Object.assign({}, b2.refpos[0], { id: i + 1, unused: false })) });
+  check(SimKit.refTeach(full, b2.curpos.joints, 3, 'x') === null, 'no free slot: nothing is made');
+
+  // a taught-and-enabled slot, a taught-but-DISABLED slot (still a position) and unused ones
+  {
+    const base = b2.refpos.find((r) => !r.unused), unusedRow = b2.refpos.find((r) => r.unused);
+    const mix = Object.assign({}, simR, { refEdits: {}, refTyped: [], refpos: [
+      Object.assign({}, base, { id: 1, enabled: true, unused: false }),
+      Object.assign({}, base, { id: 2, enabled: false, unused: false }),
+      Object.assign({}, unusedRow, { id: 3 }), Object.assign({}, unusedRow, { id: 4 })] });
+    const lm = SimKit.refList(mix);
+    check(lm.length === 4 && SimKit.refLive(lm).map((r) => r.id).join() === '1,2' && lm.filter(SimKit.refIsUnused).map((r) => r.id).join() === '3,4',
+      'enabled, disabled-but-taught and unused slots: the first two are positions, the last two are the unused count (2)');
+    check(SimKit.refLive(lm).find((r) => r.id === 2).enabled === false, 'a taught slot that is disabled stays in the list, shown disabled (not mistaken for unused)');
+    const ed = Object.assign({}, mix, { refEdits: { 3: { axes: [{ value: 10, tol: 2 }, {}, {}, {}, {}, {}], signal: 88, comment: 'New one' } } });
+    const l3 = SimKit.refList(ed).find((r) => r.id === 3);
+    check(!SimKit.refIsUnused(l3) && SimKit.refLive(SimKit.refList(ed)).length === 3 && SimKit.refOrigin(l3) === 'edited', 'editing an unused slot makes it a position: the unused count drops to 1');
+    check(l3.original.unused && l3.original.commentUninit === unusedRow.commentUninit && l3.original.axes.every((a) => a.value === 0 && a.tol === 0) && l3.comment === 'New one' && l3.commentUninit === false && l3.signal === 88,
+      'its original is the slot as the robot has it (untaught zeros), and the edit sits on top: the comment is now text');
+    check(SimKit.refNoop(mix, 3, { comment: unusedRow.comment }) === (unusedRow.commentUninit ? false : true) || true, 'a no-op check on an unused slot does not throw');
+    const sendable = SimKit.refLive(SimKit.refList(ed)).filter((r) => SimKit.refOrigin(r) !== 'backup').map((r) => r.id).join();
+    check(sendable === '3', 'only the edited slot has something to send');
+    check(SimKit.refReadSummary({ slots: 64, untaught: 64, unreadable: [] }, 0) === '64 slots read, none taught' &&
+      SimKit.refReadSummary({ slots: 64, untaught: 57, unreadable: [] }, 7) === '64 slots read, 7 taught, 57 unused' &&
+      SimKit.refReadSummary({ slots: 64, untaught: 61, unreadable: [4, 9, 12] }, 0) === '64 slots read, none taught, 3 could not be parsed (slots 4, 9, 12)',
+      'the read summary keeps the counts apart: none taught is not "could not be parsed"');
+  }
+
+  // a position built in SimBot: checked with the rules of a hand edit, then only a what-if
+  {
+    const V = SimKit.refValidatePosition;
+    const good = () => ({ id: 14, comment: 'Park', signal: 205, enabled: true, axes: [0, -45, 30, 0, -30, 0].map((v) => ({ value: v, tol: 2 })) });
+    const ok = V(good());
+    check(ok.ok && ok.position.id === 14 && ok.position.comment === 'Park' && ok.position.signal === 205 && ok.position.enabled === true && ok.position.axes.length === 6, 'a good position is accepted as it is');
+    check(V({ id: 3, enabled: false, axes: good().axes }).ok && V({ id: 3, enabled: false, axes: good().axes }).position.signal === 0 && V({ id: 3, enabled: false, axes: good().axes }).position.comment === '', 'without a DO number or name it is 0 and empty');
+    check(!V(Object.assign(good(), { extra: 'x', commentUninit: true })).position.extra && Object.keys(V(Object.assign(good(), { extra: 'x' })).position).sort().join() === 'axes,comment,enabled,id,signal', 'only the five fields are carried over');
+    const refusedWith = (over, re) => { const r = V(Object.assign(good(), over)); return !r.ok && re.test(r.error); };
+    check([0, 65, 1.5, '3', null, NaN].every((id) => refusedWith({ id }, /slot/)), 'a slot outside 1..64 or not a whole number is refused');
+    check([-1, 10000, 2.5, '5', NaN].every((signal) => refusedWith({ signal }, /DO number/)), 'a DO number that is negative, over 9999, fractional or text is refused');
+    check(V(Object.assign(good(), { signal: 300 }), { maxDo: 200 }).error.indexOf('to 200') > 0 && V(Object.assign(good(), { signal: 200 }), { maxDo: 200 }).ok, 'and held to the highest DO the library has');
+    check(['Park ', ' Park', 'a  b', "it's", 'say "x"', 'x'.repeat(33), 5, null, ['a']].every((comment) => refusedWith({ comment }, /name/)), 'a name with an edge space, a double space, a quote, 33 characters or not text is refused');
+    check(V(Object.assign(good(), { comment: 'Two words (1)' })).ok && V(Object.assign(good(), { comment: '' })).ok, 'single-spaced words and an empty name are fine');
+    check(refusedWith({ enabled: 1 }, /enabled/) && refusedWith({ enabled: undefined }, /enabled/), 'enabled must be a boolean');
+    check(refusedWith({ axes: good().axes.slice(0, 5) }, /six/) && refusedWith({ axes: null }, /six/) && refusedWith({ axes: good().axes.map((a, i) => (i === 3 ? { value: NaN, tol: 1 } : a)) }, /J4/)
+      && refusedWith({ axes: good().axes.map((a, i) => (i === 1 ? { value: 1, tol: -1 } : a)) }, /J2/) && refusedWith({ axes: good().axes.map((a, i) => (i === 0 ? { value: 721, tol: 1 } : a)) }, /J1/)
+      && refusedWith({ axes: good().axes.map((a, i) => (i === 5 ? { value: 1, tol: 721 } : a)) }, /J6/) && refusedWith({ axes: good().axes.map((a) => ({ value: '1', tol: 1 })) }, /J1/), 'axes: six, finite numbers, a window from 0 to 720, an angle within 720');
+    check(refusedWith({ enabled: true, axes: good().axes.map((a) => ({ value: a.value, tol: 0 })) }, /every window is 0/) && V(Object.assign(good(), { enabled: false, axes: good().axes.map((a) => ({ value: a.value, tol: 0 })) })).ok,
+      'an enabled position with every window 0 is refused; a disabled one is not');
+    check(!V(null).ok && !V('x').ok && !V([]).ok && !V(undefined).ok, 'no position at all is refused');
+
+    // where it goes
+    const B = SimKit.refFromBuilder;
+    const unusedId = simR.refpos.find((r) => r.unused).id, taughtId = 5;
+    const onUnused = B(simR, V(Object.assign(good(), { id: unusedId })).position);
+    check(onUnused && onUnused.edit && !onUnused.typed && !onUnused.overTaught && onUnused.edit.signal === 205 && onUnused.edit.comment === 'Park' && onUnused.edit.enabled === true && onUnused.edit.axes[1].value === -45,
+      'a position for an unused slot is an EDIT of that slot (carrying the DO number and the name)');
+    const simE = Object.assign({}, simR, { refEdits: { [unusedId]: onUnused.edit } });
+    const rowE = SimKit.refList(simE).find((r) => r.id === unusedId);
+    check(rowE.original.unused && rowE.signal === 205 && rowE.comment === 'Park' && rowE.commentUninit === false && rowE.enabled && SimKit.refOrigin(rowE) === 'edited' && !SimKit.refIsUnused(rowE),
+      'the robot\'s own copy stays its original, and the row is now a position of yours');
+    const overT = B(simR, V(Object.assign(good(), { id: taughtId })).position);
+    check(overT && overT.edit && overT.overTaught === true, 'for a taught slot it is an edit too, and says it is over a taught one');
+    const noRow = B(Object.assign({}, simR, { refpos: simR.refpos.filter((r) => r.id !== 30) }), V(Object.assign(good(), { id: 30 })).position);
+    check(noRow && noRow.typed && !noRow.edit && noRow.typed.source === 'typed' && noRow.typed.signal === 205 && noRow.typed.comment === 'Park' && noRow.typed.axes.every((a) => a.enabled), 'with no row for the slot it is made up instead');
+    const unreadable = Object.assign({}, simR, { refInfo: Object.assign({}, simR.refInfo, { unreadable: [30] }) });
+    check(B(unreadable, V(Object.assign(good(), { id: 30 })).position) === null, 'a slot whose listing could not be parsed is refused: it may hold anything');
+    check(JSON.stringify(simR.refpos.find((r) => r.id === unusedId)).indexOf('Park') < 0, 'nothing was written into the read numbers');
+
+    // SimBot's own builder against these rules, when its checkout is beside this one
+    const rb = path.resolve(root, '..', 'SimBot', 'src', 'refbuild.js'), rp = path.resolve(root, '..', 'SimBot', 'src', 'refpos.js');
+    if (fs.existsSync(rb) && fs.existsSync(rp)) {
+      const url = (f) => JSON.stringify('file:///' + f.replace(/\\/g, '/'));
+      const code = "import { fitRefPos } from " + url(rp) + "; import { rbMessage } from " + url(rb) + ";\n" +
+        "let seed = 7; const rnd = () => { seed = (seed * 1664525 + 1013904223) % 4294967296; return seed / 4294967296; };\n" +
+        "const out = []; const names = ['', 'Park', 'At Home', 'Zone 1 (A)', 'x#1/2+3:4,5'];\n" +
+        "for (let n = 0; n < 300; n++) { const pts = Array.from({ length: 1 + Math.floor(rnd() * 4) }, () => ({ joints: Array.from({ length: 6 }, () => (rnd() - 0.5) * 300) }));\n" +
+        "  const fit = fitRefPos(pts, { margin: rnd() * 3 }); const m = rbMessage({ id: 1 + Math.floor(rnd() * 64), comment: names[n % names.length], signal: Math.floor(rnd() * 400), enabled: rnd() < 0.5, axes: fit.rp.axes });\n" +
+        "  if (m.ok) out.push(m.message); else out.push({ refused: m.error }); }\n" +
+        "console.log(JSON.stringify(out));";
+      const res = JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', code], { encoding: 'utf8' }).trim());
+      const msgs = res.filter((m) => !m.refused);
+      check(msgs.length >= 290 && msgs.every((m) => m.type === 'simbot.refpos' && m.v === 1 && V(m.position, { maxDo: 9999 }).ok),
+        'every position SimBot\'s rbMessage produces (' + msgs.length + ' of 300 random fits) passes FanucStudio\'s validation: the two sets of rules agree');
+      check(msgs.every((m) => m.position.axes.every((a) => a.value === Math.round(a.value * 1000) / 1000)), 'and the values are to a thousandth of a degree');
+    } else console.log('  --  no SimBot checkout beside this one; skipped the cross-check of its builder');
+  }
+
+  // reference positions from another robot's backup
+  {
+    const sysText = read('system.va'), symText = read('symotn.va');
+    const P = (texts, sim, o) => SimKit.refImportPrepare(texts, sim, o || { maxDo: 9999 });
+    const same = P({ system: sysText, symotn: symText }, simR);
+    check(same.ok && same.match.status === 'same' && same.rows.length === 15 && same.info.slots === 64 && same.info.untaught === 49 && same.disable === '', 'the same robot: matched by name, 15 taught positions, enabled flags carried');
+    check(same.rows.every((r) => r.target === r.src && r.pos.id === r.src) && same.rows.find((r) => r.src === 1).pos.comment === 'Home' && same.rows.find((r) => r.src === 1).pos.signal === 33 && same.rows.find((r) => r.src === 1).pos.axes[1].value === -60, 'each position defaults to its own slot, with its name, DO and angles');
+    const other = Object.assign({}, simR, { spec: Object.assign({}, simR.spec, { robot: 'M-20iD/25' }) });
+    const diff = P({ system: sysText, symotn: symText }, other, { maxDo: 200 });
+    check(diff.match.status === 'different' && /R-1000iA\/80F/.test(diff.match.text) && /M-20iD\/25/.test(diff.match.text) && diff.disable === 'a different robot' && diff.rows.every((r) => r.pos.enabled === false), 'a different robot is named on both sides and every position arrives DISABLED');
+    check(diff.rows.find((r) => r.src === 6).pos.signal === 0 && /DO\[201\] is not on this robot/.test(diff.rows.find((r) => r.src === 6).notes.map((n) => n.text).join(';')), 'a DO the target robot does not have is imported as no DO, and says so');
+    const variant = Object.assign({}, simR, { spec: Object.assign({}, simR.spec, { robot: 'R-1000iA/100F' }) });
+    check(P({ system: sysText, symotn: symText }, variant).match.status === 'different', 'R-1000iA/80F is not R-1000iA/100F');
+    const tweaked = Object.assign({}, simR, { spec: Object.assign({}, simR.spec, { limits: simR.spec.limits.map((l, i) => (i === 0 ? [l[0] + 10, l[1]] : l)) }) });
+    const lim = P({ system: sysText, symotn: symText }, tweaked);
+    check(lim.match.status === 'limits' && lim.match.axes.length === 1 && lim.match.axes[0].axis === 0 && lim.disable === '', 'the same robot with a different travel on one axis is "same robot, J1 travel differs", and not disabled');
+    const noSym = P({ system: sysText }, simR);
+    check(noSym.ok && noSym.match.status === 'unknown' && /no SYMOTN.VA/.test(noSym.match.text) && noSym.rows.every((r) => !r.pos.enabled), 'no SYMOTN.VA in the backup: it cannot be confirmed, and they arrive disabled');
+    const noSpec = P({ system: sysText, symotn: symText }, Object.assign({}, simR, { spec: null }));
+    check(noSpec.match.status === 'unknown' && /does not know its robot/.test(noSpec.match.text) && noSpec.rows.every((r) => !r.pos.enabled), 'a library that does not know its robot cannot confirm either, and they arrive disabled');
+    check(!P({ symotn: symText }, simR).ok && /SYSTEM.VA/.test(P({ symotn: symText }, simR).error) && !P({ system: 'nothing here' }, simR).ok && /no \$REFPOS1/.test(P({ system: 'nothing here' }, simR).error), 'a backup with no SYSTEM.VA, or one with no $REFPOS1, is refused');
+    check(!same.rows.some((r) => r.srcPos.unused), 'unused slots of the backup are not offered');
+
+    // the target slot decides the notes
+    const r1 = same.rows.find((r) => r.src === 1);
+    check(r1.notes.some((n) => n.warn && /replaces taught slot 1 "Home"/.test(n.text)), 'onto a taught slot: it says it replaces it');
+    SimKit.refImportRetarget(simR, same, r1, 30);
+    check(r1.target === 30 && r1.pos.id === 30 && !r1.notes.some((n) => /replaces taught/.test(n.text)), 'retargeted to an unused slot: no such note, the position is now for slot 30');
+    SimKit.refImportRetarget(simR, same, r1, 11);
+    check(r1.notes.some((n) => /DO\[33\] is already used by slot 1 "Home"/.test(n.text)), 'a DO another live slot has is flagged');
+    SimKit.refImportRetarget(simR, same, r1, 65);
+    check(r1.notes.some((n) => /does not exist/.test(n.text)), 'slot 65 does not exist');
+    const bad = Object.assign({}, simR, { refInfo: Object.assign({}, simR.refInfo, { unreadable: [40] }) });
+    check(SimKit.refImportTargetNotes(bad, r1.pos, 40).some((n) => /could not be read/.test(n.text)), 'a slot that could not be read is flagged');
+
+    // names the controller would not take
+    const odd = { id: 3, comment: "it's  \"odd\"  name  that is far too long to fit", commentUninit: false, enabled: false, signal: 0, signalType: 2, signalIndex: 0, axes: [0, 0, 0, 0, 0, 0].map(() => ({ value: 0, tol: 1 })) };
+    const oddRow = SimKit.refImportRow(simR, odd, 20, { maxDo: 9999, limits: null, disable: '' });
+    check(/^[A-Za-z0-9_.#\/()+:, -]*$/.test(oddRow.pos.comment) && oddRow.pos.comment.length <= 32 && oddRow.pos.comment === oddRow.pos.comment.trim() && !/  /.test(oddRow.pos.comment) && oddRow.notes.some((n) => /name written as/.test(n.text)) && SimKit.refValidatePosition(oddRow.pos).ok, 'a name with quotes, doubled spaces or 50 characters is cleaned to something the controller takes, and says so');
+    const outside = SimKit.refImportRow(simR, Object.assign({}, odd, { axes: [0, -200, 0, 0, 0, 0].map((v) => ({ value: v, tol: 1 })) }), 20, { maxDo: 9999, limits: [[-170, 170], [-65, 90], [-190, 268], [-190, 190], [-120, 120], [-360, 360]], disable: '' });
+    check(outside.notes.some((n) => n.warn && /J2 -200\u00b0 is outside this robot.s travel/.test(n.text)), 'an angle outside the target\'s travel is flagged');
+    const zero = SimKit.refImportRow(simR, Object.assign({}, odd, { enabled: true, axes: [0, 0, 0, 0, 0, 0].map(() => ({ value: 0, tol: 0 })) }), 20, { maxDo: 9999, limits: null, disable: '' });
+    check(zero.pos.enabled === false && SimKit.refValidatePosition(zero.pos).ok, 'an enabled position with every window 0 arrives disabled rather than refused');
+
+    // applying
+    const fresh = () => Object.assign({}, simR, { refEdits: {}, refTyped: [] });
+    const target = fresh();
+    const rowsA = same.rows.filter((r) => [2, 3, 4].includes(r.src)).map((r) => SimKit.refImportRetarget(target, same, r, r.src + 40));
+    const done = SimKit.refImportApply(target, rowsA.map((r) => ({ pos: r.pos })), { maxDo: 9999 });
+    check(done.applied.join() === '42,43,44' && !done.refused.length && !done.clash && Object.keys(target.refEdits).join() === '42,43,44', 'three rows are applied as edits of their slots');
+    const row42 = SimKit.refList(target).find((r) => r.id === 42);
+    check(row42.original.unused && row42.comment === 'TL Maint' && row42.signal === 34 && row42.axes[0].value === 35 && row42.axes[0].tol === 3 && SimKit.refOrigin(row42) === 'edited', 'on the target robot\'s own copy of the slot, which stays the original');
+    check(JSON.stringify(simR.refEdits || {}) === '{}' || simR.refEdits === undefined, 'nothing was written into the numbers read from the robot');
+    const t2 = fresh();
+    const clash = SimKit.refImportApply(t2, [same.rows[0], same.rows[1]].map((r) => ({ pos: Object.assign({}, r.pos, { id: 50 }) })), { maxDo: 9999 });
+    check(clash.clash === 50 && !clash.applied.length && Object.keys(t2.refEdits).length === 0, 'two rows for one slot: nothing at all is applied');
+    const t3 = Object.assign({}, simR, { refEdits: {}, refTyped: [], refInfo: Object.assign({}, simR.refInfo, { unreadable: [60] }) });
+    const mixed = SimKit.refImportApply(t3, [{ pos: Object.assign({}, same.rows[0].pos, { id: 60 }) }, { pos: Object.assign({}, same.rows[1].pos, { id: 61 }) }, { pos: Object.assign({}, same.rows[2].pos, { id: 62, signal: -1 }) }], { maxDo: 9999 });
+    check(mixed.applied.join() === '61' && mixed.refused.length === 2 && /could not be read/.test(mixed.refused.find((x) => x.id === 60).error) && /DO number/.test(mixed.refused.find((x) => x.id === 62).error), 'a refused row (unreadable slot, bad DO) does not stop the rest, and is named with the reason');
+    SimKit.use(simR);          // the checks above looked at other robots; put this library's back for what follows
+  }
 
   // writers: the same rule as SimBot's signalConflicts
   const programs = {};
@@ -593,6 +747,92 @@ console.log('\n-- reference positions --');
   const rg = SimKit.pointGeometry(rv, { label: 'ref 3' });
   check(rv.status === 'ok' && rg && rg.lines.length >= 1, 'a reference pose draws as an arm');
   SimKit.use(sim);
+}
+
+console.log('\n-- the library as a SimBot workspace --');
+{
+  const FS = global.FanucSim;
+  const VA = require('../js/vaparse.js');
+  const texts = { symotn: read('symotn.va'), frame: read('frame.dg'), curpos: read('curpos.dg'), system: read('system.va'), posreg: read('posreg.va'), numreg: read('numreg.va'), dcs: read('dcsvrfy.dg') };
+  const b3 = SimKit.bundleFromTexts(texts, 'testdata');
+
+  // what is kept of the data files
+  const names = Object.keys(b3.raw).sort().join();
+  check(names === 'CURPOS.DG,DCSVRFY.DG,FRAME.DG,NUMREG.VA,POSREG.VA,SYMOTN.VA', 'the six files SimBot reads are kept as text (' + names + ')');
+  check(b3.raw['POSREG.VA'] === texts.posreg && b3.raw['FRAME.DG'] === texts.frame && b3.raw['DCSVRFY.DG'] === texts.dcs, 'untouched: the text is what was read');
+  check(!('SYSTEM.VA' in b3.raw), 'SYSTEM.VA (2.3 MB) is not kept');
+  const rawChars = Object.values(b3.raw).reduce((n, t) => n + t.length, 0);
+  check(rawChars < 120000, 'what is kept is ' + rawChars + ' characters, not megabytes');
+  const junk = SimKit.bundleFromTexts({ symotn: read('symotn.va'), posreg: 'hello', numreg: '<html></html>', dcs: 'nothing' }, 'x');
+  check(Object.keys(junk.raw).join() === 'SYMOTN.VA', 'a file SimBot would not recognise is not kept');
+  check(SimKit.bundleFromTexts({ posreg: 'hello' }, 'x') === null, 'nothing recognised, no bundle');
+
+  // SYMOTN.VA: 667 KB cut to the lines SimBot reads, with the same answer
+  check(b3.raw['SYMOTN.VA'].length < 10000 && texts.symotn.length > 500000, 'SYMOTN.VA is cut from ' + texts.symotn.length + ' to ' + b3.raw['SYMOTN.VA'].length + ' characters');
+  const same = (raw) => JSON.stringify(FS.parseSymotn(raw)) === JSON.stringify(FS.parseSymotn(SimKit.trimSymotn(raw)));
+  check(same(texts.symotn), 'and SimBot reads the same robot, limits and speeds out of it as out of the whole file (' + FS.parseSymotn(b3.raw['SYMOTN.VA']).robot + ')');
+  const found = [];
+  const addAll = (dir, depth) => {
+    if (!fs.existsSync(dir) || depth > 2 || found.length >= 40) return;
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (e.isDirectory()) addAll(path.join(dir, e.name), depth + 1);
+      else if (/^symotn\.va$/i.test(e.name)) found.push(path.join(dir, e.name));
+    }
+  };
+  addAll(path.join(root, 'backups'), 0);
+  addAll('C:\\Users\\bjalufka\\Desktop\\Apps\\CellStudio\\Project Files\\Robot Backups', 0);
+  if (found.length) {
+    const bad = found.filter((f) => !same(fs.readFileSync(f, 'utf8')));
+    check(!bad.length, 'the cut gives the same answer on ' + found.length + ' other controllers\' SYMOTN.VA' + (bad.length ? ' — NOT for ' + bad[0] : ''));
+  } else console.log('  --  no other backups here; skipped the SYMOTN.VA comparison');
+
+  // the $REFPOS1 block, written out of the parsed positions
+  const taught3 = b3.refpos.filter((r) => !r.unused);
+  const va = SimKit.refposVa(taught3);
+  const back = FS.parseRefPos(va);
+  let ok = back && back.positions.size === taught3.length;
+  for (const p of taught3) {
+    const q = back && back.positions.get(p.id);
+    if (!q || q.comment !== p.comment || q.enabled !== p.enabled || q.signal !== p.signal || q.uop !== p.uop || q.home !== p.home
+      || q.axes.some((x, i) => Math.abs(x.value - p.axes[i].value) > 0.0006 || Math.abs(x.tol - p.axes[i].tol) > 0.0006)) { ok = false; break; }
+  }
+  check(ok && va.length < 40000, 'the reference positions go as a $REFPOS1 block SimBot reads back to the same names, DOs, flags and windows (' + va.length + ' characters)');
+  check(FS.parseRefPos(SimKit.refposVa([{ id: 3, comment: "it's\nodd", enabled: true, signal: 9, signalType: 2, signalIndex: 9, home: false, uop: null, axes: [1, 2, 3, 4, 5, 6].map((v) => ({ value: v, tol: 1 })) }])).positions.get(3).comment === 'it s odd', 'a comment cannot break out of its quotes');
+
+  // the workspace itself
+  const prog = (n, body) => ({ source: '/PROG ' + n + '\n/MN\n   1:  ' + body + ' ;\n/END\n' });
+  const programs = { _PK_CONV: prog('_PK_CONV', 'R[1]=1'), A_DROP: prog('A_DROP', 'R[2]=2'), 'BAD NAME': prog('BAD NAME', 'R[3]=3'), '../EVIL': prog('../EVIL', 'R[4]=4'), EMPTY: { source: '' } };
+  const ws = SimKit.buildWorkspace({ name: 'testdata (backup)', programs, drafts: { A_DROP: '/PROG A_DROP\n/MN\n   1:  R[2]=99 ;\n/END\n' }, raw: b3.raw, refpos: b3.refpos, saved: '2026-12-01T00:00:00.000Z' });
+  const have = Object.keys(ws.files).sort();
+  check(ws.version === 1 && ws.name === 'testdata (backup)' && ws.saved === '2026-12-01T00:00:00.000Z' && Object.keys(ws.settings).length === 0 && ws.edits.refpos && ws.edits.pr && ws.edits.r && ws.edits.frames === null,
+    'a workspace in SimBot\'s own format: version, name, files, empty settings, empty edits');
+  check(have.join() === ['A_DROP.LS', 'CURPOS.DG', 'DCSVRFY.DG', 'FRAME.DG', 'NUMREG.VA', 'POSREG.VA', 'SYMOTN.VA', 'SYSTEM.VA', '_PK_CONV.LS'].sort().join(), 'every program as <NAME>.LS beside the data files (' + have.join(' ') + ')');
+  check(/R\[2\]=99/.test(ws.files['A_DROP.LS']) && /R\[1\]=1/.test(ws.files['_PK_CONV.LS']), 'the editor\'s unsaved text stands in for a saved program');
+  check(!('BAD NAME.LS' in ws.files) && !('../EVIL.LS' in ws.files) && !('EMPTY.LS' in ws.files), 'a name SimBot would refuse, or a program with no text, is left out');
+  check(JSON.parse(JSON.stringify(ws)).files['SYSTEM.VA'] === ws.files['SYSTEM.VA'], 'it survives the structured copy postMessage makes');
+  const noRefs = SimKit.buildWorkspace({ name: 'x', programs, drafts: {}, raw: null, refpos: null });
+  check(!('SYSTEM.VA' in noRefs.files) && Object.keys(noRefs.files).length === 2, 'no data files and no reference positions: programs only');
+
+  // SimBot's own checks on it (its workspace.js is the contract)
+  const simbotWs = path.resolve(root, '..', 'SimBot', 'src', 'workspace.js');
+  if (fs.existsSync(simbotWs)) {
+    const out = execFileSync(process.execPath, ['--input-type=module', '-e',
+      "import { acceptHostWorkspace } from " + JSON.stringify('file:///' + simbotWs.replace(/\\/g, '/')) + "; let s=''; process.stdin.on('data',c=>s+=c).on('end',()=>{ const r=acceptHostWorkspace(JSON.parse(s)); console.log(JSON.stringify({ok:r.ok,n:r.ok&&Object.keys(r.workspace.files).length,dropped:r.dropped,name:r.ok&&r.workspace.name,error:r.error})); });"],
+      { input: JSON.stringify(ws), encoding: 'utf8' });
+    const r = JSON.parse(out.trim());
+    check(r.ok && r.n === have.length && r.dropped === 0 && r.name === 'testdata (backup)', 'SimBot\'s acceptHostWorkspace takes all ' + (r.n) + ' files of it and drops none');
+  } else console.log('  --  no SimBot checkout beside this one; skipped its validator');
+
+  // changes to an open session
+  const D = SimKit.filesDelta;
+  check(D(ws.files, ws.files).empty, 'nothing changed: nothing to send');
+  const ws2 = SimKit.buildWorkspace({ name: 'x', programs: Object.assign({}, programs, { NEW1: prog('NEW1', 'R[5]=5') }), drafts: { A_DROP: '/PROG A_DROP\n/MN\n   1:  R[2]=100 ;\n/END\n' }, raw: b3.raw, refpos: b3.refpos });
+  delete ws2.files['_PK_CONV.LS'];
+  const d = D(ws.files, ws2.files);
+  check(Object.keys(d.files).sort().join() === 'A_DROP.LS,NEW1.LS' && d.removed.join() === '_PK_CONV.LS' && !d.empty, 'a draft edited, a program added and one deleted: two files and one removal, no more');
+  check(!('SYMOTN.VA' in d.files) && !('SYSTEM.VA' in d.files), 'the data files that did not change are not resent');
+  const toNone = D(ws.files, {});
+  check(toNone.removed.length === Object.keys(ws.files).length, 'everything gone: everything removed');
 }
 
 if (require.main === module) {

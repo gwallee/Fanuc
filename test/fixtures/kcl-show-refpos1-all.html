@@ -1,0 +1,2024 @@
+<html>
+<head>
+<meta http-equiv="Cache-Control" content="no-cache">
+<meta http-equiv="Cache-Control" content="no-store">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Content-Type" content="text/html; charset=iso-8859-1">
+<title> 317-079 (robot) Homepage </title>
+
+
+<script language=javascript>
+<!--
+var openSetupWin = [null, null, null, null];
+var openLogWin = null;
+var openRuntimeWin = null;
+var openPickStatusWin = null;
+var openImageRegisters = null;
+var openTutorialListWin = null;
+var openTutorialWin = null;
+var openLenseWin = null;
+var openRTVisTrkWin = null;
+var appConf = [{page: "vsfrmn.stm", width: 1070, height: 960},
+               {page: "pufrmn.stm", width: 1070, height: 960},
+               {page: "bpiafr.stm", width: 1070, height: 840},
+               {page: "bppmfr.stm", width: 1070, height: 960},
+               {page: "vdfrmn.stm", width: 1070, height: 960},
+               {page: "vsmnsv.stm", width: 960,  height: 840},
+               {page: "vsfrmn.stm", width: 840, height: 1070},
+               {page: "rvtfrm.stm", width: 1070, height: 960},
+               {page: "ppfrmn.stm", width: 1070, height: 960}];
+
+function CenterPopup(URL, width, height) {
+  var left = (screen.width-width)/2;
+  if (left < 0) {
+    left = 0;
+  }
+  var top = (screen.height-height)/2;
+  if (top < 0) {
+    top = 0;
+  }
+  var features='toolbar=no, location=no, status=no, menubar=no, scrollbars=no, resizable=yes, ' +
+      'width=' + width + ', ' +
+      'height=' + height + ', ' +
+      'top=' + top + ', ' + //
+      'left=' + left;
+  var popup = null;
+  try {
+    popup = window.open(URL, "_blank", features, false);
+    if (popup == null) {
+      alert("Please enable pop-up windows in Internet Explorer.");
+    }
+    else {
+      popup.focus()
+    }
+  }
+  catch (err) {
+    alert("Failed to open window.\nCause: (" + err.name + " " + (err.number & 0xFFFF) + ") " + err.message + "\nRemedy: Please contact your FANUC technical representative.");
+  }
+  return popup;
+}
+
+function OpenVisionSetup(appType) {
+  if (appConf[appType - 1] !== undefined) {
+    try {
+      if (openSetupWin[appType - 1] && !openSetupWin[appType - 1].closed) {
+        // already open
+        openSetupWin[appType - 1].focus();
+        return;
+      }
+    } catch (err) {
+    }
+    openSetupWin[appType - 1] = CenterPopup("/frh/vision/vsset.stm?_toppage=" + appConf[appType - 1].page + "&_apptype=" + appType,
+                                            appConf[appType - 1].width, appConf[appType - 1].height);
+  }
+}
+
+function OpenVisionPage(varName, url, width, height) {
+  try {
+    if (window[varName] && !window[varName].closed) {
+      // already open
+      window[varName].focus();
+      return;
+    }
+  } catch (err) {
+  }
+  window[varName] = CenterPopup(url, width, height);
+}
+
+function OpenVisionLog() {
+  OpenVisionPage("openLogWin", "/frh/vision/vlfrmn.stm", 1024, 800);
+}
+function OpenVisionRuntime() {
+  OpenVisionPage("openRuntimeWin", "/frh/vision/vrfrmn.stm", 1024, 800);
+}
+function OpenImageRegisters() {
+  OpenVisionPage("openImageRegisters", "/frh/vision/vimreg.stm", 1024, 800);
+}
+function OpenIRPickStatus() {
+  OpenVisionPage("openPickStatusWin", "/frh/vision/psfrmn.stm", 1024, 840);
+}
+function OpenTutorialList() {
+  OpenVisionPage("openTutorialListWin", "/frh/vision/vtuthead.stm", 1280, 840);
+}
+function OpenTutorial() {
+  OpenVisionPage("openTutorialWin", "/frh/vision/vtuthead.stm?tutorialName=vtbggn", 1280, 840);
+}
+function OpenTroubleShooting() {
+  OpenVisionPage("openTroubleShootingWin", "/frh/vision/vtrohead.stm", 1280, 840);
+}
+function OpenLense() {
+  OpenVisionPage("openLenseWin", "/frh/vision/lenseguide.htm", 1280, 840);
+}
+//-->
+</script>
+
+
+
+<script language=javascript>
+<!--
+var openIDEWin = null;
+var openPCEchoWin = null;
+var openPCNavWin = null;
+var openPCJogWin = null;
+var ietitle = 6;
+var tpkeys = 54;
+
+function CenterJogPopup(URL, width, height) {
+  var left = (screen.width-width)/2;
+  if (left < 0) {
+    left = 0;
+    width = screen.width;
+  }
+  var top = (screen.height-height)/2;
+  if (top < 0) {
+    top = 0;
+    height = screen.height;
+  }
+  var features='"toolbar=no, location=no, status=no, menubar=no, scrollbars=no, resizable=yes, ' +
+      'width=' + width + ', ' +
+      'height=' + height + ', ' +
+      'top=' + top + ', ' + //
+      'left=' + left + '"';
+  var popup = window.open(URL, "_blank", features, false);
+  if (popup == null) {
+    alert("Please enable pop-up windows in Internet Explorer.");
+  }
+  else {
+    popup.focus()
+  }
+  return popup;
+}
+
+function OpenIDEWin(hmi) {
+  try {
+    if (openIDEWin && !openIDEWin.closed) {
+      // already open
+      openIDEWin.focus();
+      return;
+    }
+  } catch (err) {
+  }
+  var htcg_port = parseInt("3080");
+  if (!htcg_port) {
+    htcg_port = 3080;
+  }
+  var ipaddr = 'http://' + location.hostname + ':' + htcg_port;
+  // Open jQuery connection
+  openIDEWin = CenterJogPopup(ipaddr + '/frh/jcgtp/irprog.stm', 1024, 800);
+}
+
+function OpenPCEchoWin(hmi) {
+  try {
+    if (openPCEchoWin && !openPCEchoWin.closed) {
+      // already open
+      openPCEchoWin.focus();
+      return;
+    }
+  } catch (err) {
+  }
+  if (hmi == true) {
+    // Open jQuery connection
+    openPCEchoWin = CenterJogPopup('/frh/jcgtp/echo.stm', 672 + 20, 504 + ietitle + 110);
+  }
+  else {
+    // Not quite 640x480 - sized to match iPendant Display
+    openPCEchoWin = CenterJogPopup('/frh/cgtp/echo.htm', 672, 504 + ietitle);
+  }
+}
+
+function OpenPCNavWin(hmi) {
+  try {
+    if (openPCNavWin && !openPCNavWin.closed) {
+      // already open
+      openPCNavWin.focus();
+      return;
+    }
+  } catch (err) {
+  }
+  if (hmi == true) {
+    // Open jQuery connection
+    openPCNavWin = CenterJogPopup('/frh/jcgtp/cgtp.stm', 1024, 800 - tpkeys);
+  }
+  else {
+    // Not quite 640x480 - sized to match iPendant Display
+    openPCNavWin = CenterJogPopup('/frh/cgtp/cgtp.htm', 672, 504 + ietitle);
+  }
+}
+
+function OpenPCJogWin(hmi) {
+  try {
+    if (openPCJogWin && !openPCJogWin.closed) {
+      // already open
+      openPCJogWin.focus();
+      return;
+    }
+  } catch (err) {
+  }
+  var htcg_port = parseInt("3080");
+  if (!htcg_port) {
+    htcg_port = 3080;
+  }
+  var ipaddr = 'http://' + location.hostname + ':' + htcg_port;
+  if (hmi == true) {
+    // Open jQuery connection
+    openPCJogWin = CenterJogPopup(ipaddr + '/frh/jcgtp/itp.stm', 1024, 800 - tpkeys);
+  }
+  else {
+    // Not quite 640x480 - sized to match iPendant Display
+    openPCJogWin = CenterJogPopup(ipaddr + '/frh/cgtp/itp.htm', 672, 504 + ietitle);
+  }
+}
+
+// Perform the genlink url with proper connect_id
+function genlink_url(menuhref) {
+  if (typeof (top.g_connect_id) == 'undefined') {
+    window.location.href = '/softpart/genlink?' + menuhref;
+  }
+  else {
+    window.location.href = '/softpart/genlink?connect_id=' + top.g_connect_id + '&' + menuhref;
+  }
+} // genlink_url
+
+//-->
+
+//Open Soft Panel
+function OpenSoftPanel(hmi) {
+  try {
+    if (openSoftPanel && !openSoftPanel.closed) {
+      // already open
+      openSoftPanel.focus();
+      return;
+    }
+  } catch (err) {
+  }
+  // Open jQuery connection
+  openSoftPanel = CenterJogPopup('/frh/jcgtp/sop.stm', 1024, 800);
+}
+
+</script>
+
+
+</head>
+<BODY bgcolor= #FFF9e3>
+
+<table width="100%" border="2">
+  <tr>
+  <td>
+  <table width="100%" bgcolor=#FFFFFF>
+  <tr>
+  <td width=175 align=center valign=middle><img src="/frs/logo.png"></td>
+  <td align=center valign=middle><strong><font color=#bc1e33 size=6>
+                WEB SERVER</font><br>
+        <font color=black size=3>
+                Hostname: 317-079<br>
+                Robot No: F408995<br>
+                File Name: /KCL/show%20var%20$REFPOS1<br>
+                Date:  26/11/30
+                Time: 21:51:34
+        </font></strong></td>
+  <td width=175></td>
+  </tr>
+  </table>
+  </td>
+  </tr>
+</table>
+<A HREF="../">Home Page</A>
+<PRE>
+<XMP>
+   1 SHOW VAR $REFPOS1
+
+[*SYSTEM*] $REFPOS1  Storage: SHADOW  Access: RW  : ARRAY[64] OF REFPOS11_T
+  Field: $REFPOS1[1].$COMMENT  Access: RW  : STRING[32] = 
+'Home'
+  Field: $REFPOS1[1].$ENABLED  Access: RW  : BOOLEAN = TRUE
+  Field: $REFPOS1[1].$ATPERCH  Access: RW  : BOOLEAN = TRUE
+  Field: $REFPOS1[1].$DOUT_TYPE  Access: RW  : INTEGER = 2
+  Field: $REFPOS1[1].$DOUT_INDX  Access: RW  : INTEGER = 33
+  Field: $REFPOS1[1].$PERCHPOS  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  2.363379e-05
+  [2]  3.614176e-02
+  [3]  -4.525208e-02
+  [4]  1.828617e-05
+  [5]  -1.525574e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[1].$PERCHTOL  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  5.235988e-02
+  [2]  5.235988e-02
+  [3]  5.235988e-02
+  [4]  5.235988e-02
+  [5]  5.235988e-02
+  [6]  6.457718e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[1].$HOMEPOS  Access: RW  : BOOLEAN = TRUE
+  Field: $REFPOS1[2].$COMMENT  Access: RW  : STRING[32] = 
+'TL Maint'
+  Field: $REFPOS1[2].$ENABLED  Access: RW  : BOOLEAN = TRUE
+  Field: $REFPOS1[2].$ATPERCH  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[2].$DOUT_TYPE  Access: RW  : INTEGER = 2
+  Field: $REFPOS1[2].$DOUT_INDX  Access: RW  : INTEGER = 34
+  Field: $REFPOS1[2].$PERCHPOS  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  5.467520e-06
+  [2]  9.809370e-02
+  [3]  6.546481e-02
+  [4]  1.263897e-05
+  [5]  -8.929569e-01
+  [6]  3.475425e-06
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[2].$PERCHTOL  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  5.235988e-02
+  [2]  5.235988e-02
+  [3]  5.235988e-02
+  [4]  5.235988e-02
+  [5]  5.235988e-02
+  [6]  6.457718e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[2].$HOMEPOS  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[3].$COMMENT  Access: RW  : STRING[32] = 
+'Safe'
+  Field: $REFPOS1[3].$ENABLED  Access: RW  : BOOLEAN = TRUE
+  Field: $REFPOS1[3].$ATPERCH  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[3].$DOUT_TYPE  Access: RW  : INTEGER = 2
+  Field: $REFPOS1[3].$DOUT_INDX  Access: RW  : INTEGER = 35
+  Field: $REFPOS1[3].$PERCHPOS  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  -3.311239e-01
+  [3]  8.944812e-02
+  [4]  0.000000e+00
+  [5]  -1.658691e+00
+  [6]  6.283185e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[3].$PERCHTOL  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  5.235988e-02
+  [2]  5.235988e-02
+  [3]  5.235988e-02
+  [4]  5.235988e-02
+  [5]  5.235988e-02
+  [6]  1.745329e-01
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[3].$HOMEPOS  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[4].$COMMENT  Access: RW  : STRING[32] = 
+'Zero'
+  Field: $REFPOS1[4].$ENABLED  Access: RW  : BOOLEAN = TRUE
+  Field: $REFPOS1[4].$ATPERCH  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[4].$DOUT_TYPE  Access: RW  : INTEGER = 2
+  Field: $REFPOS1[4].$DOUT_INDX  Access: RW  : INTEGER = 36
+  Field: $REFPOS1[4].$PERCHPOS  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  -8.726646e-01
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[4].$PERCHTOL  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  1.745329e-02
+  [2]  1.745329e-02
+  [3]  1.745329e-02
+  [4]  1.745329e-02
+  [5]  8.726646e-02
+  [6]  1.745329e-02
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[4].$HOMEPOS  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[5].$COMMENT  Access: RW  : STRING[32] = 
+'Transit'
+  Field: $REFPOS1[5].$ENABLED  Access: RW  : BOOLEAN = TRUE
+  Field: $REFPOS1[5].$ATPERCH  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[5].$DOUT_TYPE  Access: RW  : INTEGER = 2
+  Field: $REFPOS1[5].$DOUT_INDX  Access: RW  : INTEGER = 37
+  Field: $REFPOS1[5].$PERCHPOS  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  1.763716e-07
+  [2]  3.630634e-01
+  [3]  9.929178e-02
+  [4]  0.000000e+00
+  [5]  -1.668535e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[5].$PERCHTOL  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  2.094395e+00
+  [2]  8.726646e-02
+  [3]  8.726646e-02
+  [4]  8.726646e-02
+  [5]  8.726646e-02
+  [6]  6.457718e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[5].$HOMEPOS  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[6].$COMMENT  Access: RW  : STRING[32] = 
+'Spray'
+  Field: $REFPOS1[6].$ENABLED  Access: RW  : BOOLEAN = TRUE
+  Field: $REFPOS1[6].$ATPERCH  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[6].$DOUT_TYPE  Access: RW  : INTEGER = 2
+  Field: $REFPOS1[6].$DOUT_INDX  Access: RW  : INTEGER = 38
+  Field: $REFPOS1[6].$PERCHPOS  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  1.798990e-05
+  [2]  4.500537e-01
+  [3]  -5.015832e-01
+  [4]  -1.882400e-06
+  [5]  -1.069270e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[6].$PERCHTOL  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  8.726646e-02
+  [2]  1.745329e-01
+  [3]  1.745329e-01
+  [4]  8.726646e-02
+  [5]  1.745329e-01
+  [6]  6.457718e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[6].$HOMEPOS  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[7].$COMMENT  Access: RW  : STRING[32] = 
+'Spray - Tilt'
+  Field: $REFPOS1[7].$ENABLED  Access: RW  : BOOLEAN = TRUE
+  Field: $REFPOS1[7].$ATPERCH  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[7].$DOUT_TYPE  Access: RW  : INTEGER = 2
+  Field: $REFPOS1[7].$DOUT_INDX  Access: RW  : INTEGER = 39
+  Field: $REFPOS1[7].$PERCHPOS  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  9.244115e-01
+  [3]  -6.797852e-02
+  [4]  0.000000e+00
+  [5]  -1.764617e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[7].$PERCHTOL  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  8.726646e-02
+  [2]  1.745329e-01
+  [3]  1.745329e-01
+  [4]  8.726646e-02
+  [5]  1.745329e-01
+  [6]  6.457718e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[7].$HOMEPOS  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[8].$COMMENT  Access: RW  : STRING[32] = 
+''
+  Field: $REFPOS1[8].$ENABLED  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[8].$ATPERCH  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[8].$DOUT_TYPE  Access: RW  : INTEGER = 2
+  Field: $REFPOS1[8].$DOUT_INDX  Access: RW  : INTEGER = 0
+  Field: $REFPOS1[8].$PERCHPOS  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[8].$PERCHTOL  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[8].$HOMEPOS  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[9].$COMMENT  Access: RW  : STRING[32] = 
+Uninitialized
+  Field: $REFPOS1[9].$ENABLED  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[9].$ATPERCH  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[9].$DOUT_TYPE  Access: RW  : INTEGER = 2
+  Field: $REFPOS1[9].$DOUT_INDX  Access: RW  : INTEGER = 0
+  Field: $REFPOS1[9].$PERCHPOS  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[9].$PERCHTOL  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[9].$HOMEPOS  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[10].$COMMENT  Access: RW  : STRING[32] = 
+Uninitialized
+  Field: $REFPOS1[10].$ENABLED  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[10].$ATPERCH  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[10].$DOUT_TYPE  Access: RW  : INTEGER = 2
+  Field: $REFPOS1[10].$DOUT_INDX  Access: RW  : INTEGER = 0
+  Field: $REFPOS1[10].$PERCHPOS  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[10].$PERCHTOL  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[10].$HOMEPOS  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[11].$COMMENT  Access: RW  : STRING[32] = 
+Uninitialized
+  Field: $REFPOS1[11].$ENABLED  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[11].$ATPERCH  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[11].$DOUT_TYPE  Access: RW  : INTEGER = 2
+  Field: $REFPOS1[11].$DOUT_INDX  Access: RW  : INTEGER = 0
+  Field: $REFPOS1[11].$PERCHPOS  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[11].$PERCHTOL  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[11].$HOMEPOS  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[12].$COMMENT  Access: RW  : STRING[32] = 
+Uninitialized
+  Field: $REFPOS1[12].$ENABLED  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[12].$ATPERCH  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[12].$DOUT_TYPE  Access: RW  : INTEGER = 2
+  Field: $REFPOS1[12].$DOUT_INDX  Access: RW  : INTEGER = 0
+  Field: $REFPOS1[12].$PERCHPOS  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[12].$PERCHTOL  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[12].$HOMEPOS  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[13].$COMMENT  Access: RW  : STRING[32] = 
+Uninitialized
+  Field: $REFPOS1[13].$ENABLED  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[13].$ATPERCH  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[13].$DOUT_TYPE  Access: RW  : INTEGER = 2
+  Field: $REFPOS1[13].$DOUT_INDX  Access: RW  : INTEGER = 0
+  Field: $REFPOS1[13].$PERCHPOS  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[13].$PERCHTOL  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[13].$HOMEPOS  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[14].$COMMENT  Access: RW  : STRING[32] = 
+Uninitialized
+  Field: $REFPOS1[14].$ENABLED  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[14].$ATPERCH  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[14].$DOUT_TYPE  Access: RW  : INTEGER = 2
+  Field: $REFPOS1[14].$DOUT_INDX  Access: RW  : INTEGER = 0
+  Field: $REFPOS1[14].$PERCHPOS  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[14].$PERCHTOL  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[14].$HOMEPOS  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[15].$COMMENT  Access: RW  : STRING[32] = 
+Uninitialized
+  Field: $REFPOS1[15].$ENABLED  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[15].$ATPERCH  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[15].$DOUT_TYPE  Access: RW  : INTEGER = 2
+  Field: $REFPOS1[15].$DOUT_INDX  Access: RW  : INTEGER = 0
+  Field: $REFPOS1[15].$PERCHPOS  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[15].$PERCHTOL  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[15].$HOMEPOS  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[16].$COMMENT  Access: RW  : STRING[32] = 
+Uninitialized
+  Field: $REFPOS1[16].$ENABLED  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[16].$ATPERCH  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[16].$DOUT_TYPE  Access: RW  : INTEGER = 2
+  Field: $REFPOS1[16].$DOUT_INDX  Access: RW  : INTEGER = 0
+  Field: $REFPOS1[16].$PERCHPOS  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[16].$PERCHTOL  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[16].$HOMEPOS  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[17].$COMMENT  Access: RW  : STRING[32] = 
+Uninitialized
+  Field: $REFPOS1[17].$ENABLED  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[17].$ATPERCH  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[17].$DOUT_TYPE  Access: RW  : INTEGER = 2
+  Field: $REFPOS1[17].$DOUT_INDX  Access: RW  : INTEGER = 0
+  Field: $REFPOS1[17].$PERCHPOS  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[17].$PERCHTOL  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[17].$HOMEPOS  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[18].$COMMENT  Access: RW  : STRING[32] = 
+Uninitialized
+  Field: $REFPOS1[18].$ENABLED  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[18].$ATPERCH  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[18].$DOUT_TYPE  Access: RW  : INTEGER = 2
+  Field: $REFPOS1[18].$DOUT_INDX  Access: RW  : INTEGER = 0
+  Field: $REFPOS1[18].$PERCHPOS  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[18].$PERCHTOL  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[18].$HOMEPOS  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[19].$COMMENT  Access: RW  : STRING[32] = 
+Uninitialized
+  Field: $REFPOS1[19].$ENABLED  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[19].$ATPERCH  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[19].$DOUT_TYPE  Access: RW  : INTEGER = 2
+  Field: $REFPOS1[19].$DOUT_INDX  Access: RW  : INTEGER = 0
+  Field: $REFPOS1[19].$PERCHPOS  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[19].$PERCHTOL  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[19].$HOMEPOS  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[20].$COMMENT  Access: RW  : STRING[32] = 
+Uninitialized
+  Field: $REFPOS1[20].$ENABLED  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[20].$ATPERCH  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[20].$DOUT_TYPE  Access: RW  : INTEGER = 2
+  Field: $REFPOS1[20].$DOUT_INDX  Access: RW  : INTEGER = 0
+  Field: $REFPOS1[20].$PERCHPOS  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[20].$PERCHTOL  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[20].$HOMEPOS  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[21].$COMMENT  Access: RW  : STRING[32] = 
+Uninitialized
+  Field: $REFPOS1[21].$ENABLED  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[21].$ATPERCH  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[21].$DOUT_TYPE  Access: RW  : INTEGER = 2
+  Field: $REFPOS1[21].$DOUT_INDX  Access: RW  : INTEGER = 0
+  Field: $REFPOS1[21].$PERCHPOS  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[21].$PERCHTOL  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[21].$HOMEPOS  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[22].$COMMENT  Access: RW  : STRING[32] = 
+Uninitialized
+  Field: $REFPOS1[22].$ENABLED  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[22].$ATPERCH  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[22].$DOUT_TYPE  Access: RW  : INTEGER = 2
+  Field: $REFPOS1[22].$DOUT_INDX  Access: RW  : INTEGER = 0
+  Field: $REFPOS1[22].$PERCHPOS  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[22].$PERCHTOL  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[22].$HOMEPOS  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[23].$COMMENT  Access: RW  : STRING[32] = 
+Uninitialized
+  Field: $REFPOS1[23].$ENABLED  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[23].$ATPERCH  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[23].$DOUT_TYPE  Access: RW  : INTEGER = 2
+  Field: $REFPOS1[23].$DOUT_INDX  Access: RW  : INTEGER = 0
+  Field: $REFPOS1[23].$PERCHPOS  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[23].$PERCHTOL  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[23].$HOMEPOS  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[24].$COMMENT  Access: RW  : STRING[32] = 
+Uninitialized
+  Field: $REFPOS1[24].$ENABLED  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[24].$ATPERCH  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[24].$DOUT_TYPE  Access: RW  : INTEGER = 2
+  Field: $REFPOS1[24].$DOUT_INDX  Access: RW  : INTEGER = 0
+  Field: $REFPOS1[24].$PERCHPOS  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[24].$PERCHTOL  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[24].$HOMEPOS  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[25].$COMMENT  Access: RW  : STRING[32] = 
+Uninitialized
+  Field: $REFPOS1[25].$ENABLED  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[25].$ATPERCH  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[25].$DOUT_TYPE  Access: RW  : INTEGER = 2
+  Field: $REFPOS1[25].$DOUT_INDX  Access: RW  : INTEGER = 0
+  Field: $REFPOS1[25].$PERCHPOS  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[25].$PERCHTOL  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[25].$HOMEPOS  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[26].$COMMENT  Access: RW  : STRING[32] = 
+Uninitialized
+  Field: $REFPOS1[26].$ENABLED  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[26].$ATPERCH  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[26].$DOUT_TYPE  Access: RW  : INTEGER = 2
+  Field: $REFPOS1[26].$DOUT_INDX  Access: RW  : INTEGER = 0
+  Field: $REFPOS1[26].$PERCHPOS  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[26].$PERCHTOL  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[26].$HOMEPOS  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[27].$COMMENT  Access: RW  : STRING[32] = 
+Uninitialized
+  Field: $REFPOS1[27].$ENABLED  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[27].$ATPERCH  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[27].$DOUT_TYPE  Access: RW  : INTEGER = 2
+  Field: $REFPOS1[27].$DOUT_INDX  Access: RW  : INTEGER = 0
+  Field: $REFPOS1[27].$PERCHPOS  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[27].$PERCHTOL  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[27].$HOMEPOS  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[28].$COMMENT  Access: RW  : STRING[32] = 
+Uninitialized
+  Field: $REFPOS1[28].$ENABLED  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[28].$ATPERCH  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[28].$DOUT_TYPE  Access: RW  : INTEGER = 2
+  Field: $REFPOS1[28].$DOUT_INDX  Access: RW  : INTEGER = 0
+  Field: $REFPOS1[28].$PERCHPOS  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[28].$PERCHTOL  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[28].$HOMEPOS  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[29].$COMMENT  Access: RW  : STRING[32] = 
+Uninitialized
+  Field: $REFPOS1[29].$ENABLED  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[29].$ATPERCH  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[29].$DOUT_TYPE  Access: RW  : INTEGER = 2
+  Field: $REFPOS1[29].$DOUT_INDX  Access: RW  : INTEGER = 0
+  Field: $REFPOS1[29].$PERCHPOS  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[29].$PERCHTOL  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[29].$HOMEPOS  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[30].$COMMENT  Access: RW  : STRING[32] = 
+Uninitialized
+  Field: $REFPOS1[30].$ENABLED  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[30].$ATPERCH  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[30].$DOUT_TYPE  Access: RW  : INTEGER = 2
+  Field: $REFPOS1[30].$DOUT_INDX  Access: RW  : INTEGER = 0
+  Field: $REFPOS1[30].$PERCHPOS  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[30].$PERCHTOL  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[30].$HOMEPOS  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[31].$COMMENT  Access: RW  : STRING[32] = 
+Uninitialized
+  Field: $REFPOS1[31].$ENABLED  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[31].$ATPERCH  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[31].$DOUT_TYPE  Access: RW  : INTEGER = 2
+  Field: $REFPOS1[31].$DOUT_INDX  Access: RW  : INTEGER = 0
+  Field: $REFPOS1[31].$PERCHPOS  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[31].$PERCHTOL  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[31].$HOMEPOS  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[32].$COMMENT  Access: RW  : STRING[32] = 
+Uninitialized
+  Field: $REFPOS1[32].$ENABLED  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[32].$ATPERCH  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[32].$DOUT_TYPE  Access: RW  : INTEGER = 2
+  Field: $REFPOS1[32].$DOUT_INDX  Access: RW  : INTEGER = 0
+  Field: $REFPOS1[32].$PERCHPOS  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[32].$PERCHTOL  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[32].$HOMEPOS  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[33].$COMMENT  Access: RW  : STRING[32] = 
+Uninitialized
+  Field: $REFPOS1[33].$ENABLED  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[33].$ATPERCH  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[33].$DOUT_TYPE  Access: RW  : INTEGER = 2
+  Field: $REFPOS1[33].$DOUT_INDX  Access: RW  : INTEGER = 0
+  Field: $REFPOS1[33].$PERCHPOS  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[33].$PERCHTOL  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[33].$HOMEPOS  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[34].$COMMENT  Access: RW  : STRING[32] = 
+Uninitialized
+  Field: $REFPOS1[34].$ENABLED  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[34].$ATPERCH  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[34].$DOUT_TYPE  Access: RW  : INTEGER = 2
+  Field: $REFPOS1[34].$DOUT_INDX  Access: RW  : INTEGER = 0
+  Field: $REFPOS1[34].$PERCHPOS  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[34].$PERCHTOL  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[34].$HOMEPOS  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[35].$COMMENT  Access: RW  : STRING[32] = 
+Uninitialized
+  Field: $REFPOS1[35].$ENABLED  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[35].$ATPERCH  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[35].$DOUT_TYPE  Access: RW  : INTEGER = 2
+  Field: $REFPOS1[35].$DOUT_INDX  Access: RW  : INTEGER = 0
+  Field: $REFPOS1[35].$PERCHPOS  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[35].$PERCHTOL  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[35].$HOMEPOS  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[36].$COMMENT  Access: RW  : STRING[32] = 
+Uninitialized
+  Field: $REFPOS1[36].$ENABLED  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[36].$ATPERCH  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[36].$DOUT_TYPE  Access: RW  : INTEGER = 2
+  Field: $REFPOS1[36].$DOUT_INDX  Access: RW  : INTEGER = 0
+  Field: $REFPOS1[36].$PERCHPOS  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[36].$PERCHTOL  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[36].$HOMEPOS  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[37].$COMMENT  Access: RW  : STRING[32] = 
+Uninitialized
+  Field: $REFPOS1[37].$ENABLED  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[37].$ATPERCH  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[37].$DOUT_TYPE  Access: RW  : INTEGER = 2
+  Field: $REFPOS1[37].$DOUT_INDX  Access: RW  : INTEGER = 0
+  Field: $REFPOS1[37].$PERCHPOS  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[37].$PERCHTOL  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[37].$HOMEPOS  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[38].$COMMENT  Access: RW  : STRING[32] = 
+Uninitialized
+  Field: $REFPOS1[38].$ENABLED  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[38].$ATPERCH  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[38].$DOUT_TYPE  Access: RW  : INTEGER = 2
+  Field: $REFPOS1[38].$DOUT_INDX  Access: RW  : INTEGER = 0
+  Field: $REFPOS1[38].$PERCHPOS  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[38].$PERCHTOL  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[38].$HOMEPOS  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[39].$COMMENT  Access: RW  : STRING[32] = 
+Uninitialized
+  Field: $REFPOS1[39].$ENABLED  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[39].$ATPERCH  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[39].$DOUT_TYPE  Access: RW  : INTEGER = 2
+  Field: $REFPOS1[39].$DOUT_INDX  Access: RW  : INTEGER = 0
+  Field: $REFPOS1[39].$PERCHPOS  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[39].$PERCHTOL  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[39].$HOMEPOS  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[40].$COMMENT  Access: RW  : STRING[32] = 
+Uninitialized
+  Field: $REFPOS1[40].$ENABLED  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[40].$ATPERCH  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[40].$DOUT_TYPE  Access: RW  : INTEGER = 2
+  Field: $REFPOS1[40].$DOUT_INDX  Access: RW  : INTEGER = 0
+  Field: $REFPOS1[40].$PERCHPOS  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[40].$PERCHTOL  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[40].$HOMEPOS  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[41].$COMMENT  Access: RW  : STRING[32] = 
+Uninitialized
+  Field: $REFPOS1[41].$ENABLED  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[41].$ATPERCH  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[41].$DOUT_TYPE  Access: RW  : INTEGER = 2
+  Field: $REFPOS1[41].$DOUT_INDX  Access: RW  : INTEGER = 0
+  Field: $REFPOS1[41].$PERCHPOS  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[41].$PERCHTOL  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[41].$HOMEPOS  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[42].$COMMENT  Access: RW  : STRING[32] = 
+Uninitialized
+  Field: $REFPOS1[42].$ENABLED  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[42].$ATPERCH  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[42].$DOUT_TYPE  Access: RW  : INTEGER = 2
+  Field: $REFPOS1[42].$DOUT_INDX  Access: RW  : INTEGER = 0
+  Field: $REFPOS1[42].$PERCHPOS  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[42].$PERCHTOL  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[42].$HOMEPOS  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[43].$COMMENT  Access: RW  : STRING[32] = 
+Uninitialized
+  Field: $REFPOS1[43].$ENABLED  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[43].$ATPERCH  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[43].$DOUT_TYPE  Access: RW  : INTEGER = 2
+  Field: $REFPOS1[43].$DOUT_INDX  Access: RW  : INTEGER = 0
+  Field: $REFPOS1[43].$PERCHPOS  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[43].$PERCHTOL  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[43].$HOMEPOS  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[44].$COMMENT  Access: RW  : STRING[32] = 
+Uninitialized
+  Field: $REFPOS1[44].$ENABLED  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[44].$ATPERCH  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[44].$DOUT_TYPE  Access: RW  : INTEGER = 2
+  Field: $REFPOS1[44].$DOUT_INDX  Access: RW  : INTEGER = 0
+  Field: $REFPOS1[44].$PERCHPOS  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[44].$PERCHTOL  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[44].$HOMEPOS  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[45].$COMMENT  Access: RW  : STRING[32] = 
+Uninitialized
+  Field: $REFPOS1[45].$ENABLED  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[45].$ATPERCH  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[45].$DOUT_TYPE  Access: RW  : INTEGER = 2
+  Field: $REFPOS1[45].$DOUT_INDX  Access: RW  : INTEGER = 0
+  Field: $REFPOS1[45].$PERCHPOS  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[45].$PERCHTOL  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[45].$HOMEPOS  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[46].$COMMENT  Access: RW  : STRING[32] = 
+Uninitialized
+  Field: $REFPOS1[46].$ENABLED  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[46].$ATPERCH  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[46].$DOUT_TYPE  Access: RW  : INTEGER = 2
+  Field: $REFPOS1[46].$DOUT_INDX  Access: RW  : INTEGER = 0
+  Field: $REFPOS1[46].$PERCHPOS  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[46].$PERCHTOL  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[46].$HOMEPOS  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[47].$COMMENT  Access: RW  : STRING[32] = 
+Uninitialized
+  Field: $REFPOS1[47].$ENABLED  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[47].$ATPERCH  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[47].$DOUT_TYPE  Access: RW  : INTEGER = 2
+  Field: $REFPOS1[47].$DOUT_INDX  Access: RW  : INTEGER = 0
+  Field: $REFPOS1[47].$PERCHPOS  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[47].$PERCHTOL  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[47].$HOMEPOS  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[48].$COMMENT  Access: RW  : STRING[32] = 
+Uninitialized
+  Field: $REFPOS1[48].$ENABLED  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[48].$ATPERCH  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[48].$DOUT_TYPE  Access: RW  : INTEGER = 2
+  Field: $REFPOS1[48].$DOUT_INDX  Access: RW  : INTEGER = 0
+  Field: $REFPOS1[48].$PERCHPOS  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[48].$PERCHTOL  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[48].$HOMEPOS  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[49].$COMMENT  Access: RW  : STRING[32] = 
+Uninitialized
+  Field: $REFPOS1[49].$ENABLED  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[49].$ATPERCH  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[49].$DOUT_TYPE  Access: RW  : INTEGER = 2
+  Field: $REFPOS1[49].$DOUT_INDX  Access: RW  : INTEGER = 0
+  Field: $REFPOS1[49].$PERCHPOS  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[49].$PERCHTOL  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[49].$HOMEPOS  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[50].$COMMENT  Access: RW  : STRING[32] = 
+Uninitialized
+  Field: $REFPOS1[50].$ENABLED  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[50].$ATPERCH  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[50].$DOUT_TYPE  Access: RW  : INTEGER = 2
+  Field: $REFPOS1[50].$DOUT_INDX  Access: RW  : INTEGER = 0
+  Field: $REFPOS1[50].$PERCHPOS  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[50].$PERCHTOL  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[50].$HOMEPOS  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[51].$COMMENT  Access: RW  : STRING[32] = 
+Uninitialized
+  Field: $REFPOS1[51].$ENABLED  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[51].$ATPERCH  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[51].$DOUT_TYPE  Access: RW  : INTEGER = 2
+  Field: $REFPOS1[51].$DOUT_INDX  Access: RW  : INTEGER = 0
+  Field: $REFPOS1[51].$PERCHPOS  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[51].$PERCHTOL  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[51].$HOMEPOS  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[52].$COMMENT  Access: RW  : STRING[32] = 
+Uninitialized
+  Field: $REFPOS1[52].$ENABLED  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[52].$ATPERCH  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[52].$DOUT_TYPE  Access: RW  : INTEGER = 2
+  Field: $REFPOS1[52].$DOUT_INDX  Access: RW  : INTEGER = 0
+  Field: $REFPOS1[52].$PERCHPOS  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[52].$PERCHTOL  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[52].$HOMEPOS  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[53].$COMMENT  Access: RW  : STRING[32] = 
+Uninitialized
+  Field: $REFPOS1[53].$ENABLED  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[53].$ATPERCH  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[53].$DOUT_TYPE  Access: RW  : INTEGER = 2
+  Field: $REFPOS1[53].$DOUT_INDX  Access: RW  : INTEGER = 0
+  Field: $REFPOS1[53].$PERCHPOS  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[53].$PERCHTOL  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[53].$HOMEPOS  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[54].$COMMENT  Access: RW  : STRING[32] = 
+Uninitialized
+  Field: $REFPOS1[54].$ENABLED  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[54].$ATPERCH  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[54].$DOUT_TYPE  Access: RW  : INTEGER = 2
+  Field: $REFPOS1[54].$DOUT_INDX  Access: RW  : INTEGER = 0
+  Field: $REFPOS1[54].$PERCHPOS  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[54].$PERCHTOL  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[54].$HOMEPOS  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[55].$COMMENT  Access: RW  : STRING[32] = 
+Uninitialized
+  Field: $REFPOS1[55].$ENABLED  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[55].$ATPERCH  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[55].$DOUT_TYPE  Access: RW  : INTEGER = 2
+  Field: $REFPOS1[55].$DOUT_INDX  Access: RW  : INTEGER = 0
+  Field: $REFPOS1[55].$PERCHPOS  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[55].$PERCHTOL  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[55].$HOMEPOS  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[56].$COMMENT  Access: RW  : STRING[32] = 
+Uninitialized
+  Field: $REFPOS1[56].$ENABLED  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[56].$ATPERCH  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[56].$DOUT_TYPE  Access: RW  : INTEGER = 2
+  Field: $REFPOS1[56].$DOUT_INDX  Access: RW  : INTEGER = 0
+  Field: $REFPOS1[56].$PERCHPOS  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[56].$PERCHTOL  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[56].$HOMEPOS  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[57].$COMMENT  Access: RW  : STRING[32] = 
+Uninitialized
+  Field: $REFPOS1[57].$ENABLED  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[57].$ATPERCH  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[57].$DOUT_TYPE  Access: RW  : INTEGER = 2
+  Field: $REFPOS1[57].$DOUT_INDX  Access: RW  : INTEGER = 0
+  Field: $REFPOS1[57].$PERCHPOS  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[57].$PERCHTOL  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[57].$HOMEPOS  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[58].$COMMENT  Access: RW  : STRING[32] = 
+Uninitialized
+  Field: $REFPOS1[58].$ENABLED  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[58].$ATPERCH  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[58].$DOUT_TYPE  Access: RW  : INTEGER = 2
+  Field: $REFPOS1[58].$DOUT_INDX  Access: RW  : INTEGER = 0
+  Field: $REFPOS1[58].$PERCHPOS  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[58].$PERCHTOL  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[58].$HOMEPOS  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[59].$COMMENT  Access: RW  : STRING[32] = 
+Uninitialized
+  Field: $REFPOS1[59].$ENABLED  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[59].$ATPERCH  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[59].$DOUT_TYPE  Access: RW  : INTEGER = 2
+  Field: $REFPOS1[59].$DOUT_INDX  Access: RW  : INTEGER = 0
+  Field: $REFPOS1[59].$PERCHPOS  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[59].$PERCHTOL  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[59].$HOMEPOS  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[60].$COMMENT  Access: RW  : STRING[32] = 
+Uninitialized
+  Field: $REFPOS1[60].$ENABLED  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[60].$ATPERCH  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[60].$DOUT_TYPE  Access: RW  : INTEGER = 2
+  Field: $REFPOS1[60].$DOUT_INDX  Access: RW  : INTEGER = 0
+  Field: $REFPOS1[60].$PERCHPOS  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[60].$PERCHTOL  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[60].$HOMEPOS  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[61].$COMMENT  Access: RW  : STRING[32] = 
+Uninitialized
+  Field: $REFPOS1[61].$ENABLED  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[61].$ATPERCH  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[61].$DOUT_TYPE  Access: RW  : INTEGER = 2
+  Field: $REFPOS1[61].$DOUT_INDX  Access: RW  : INTEGER = 0
+  Field: $REFPOS1[61].$PERCHPOS  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[61].$PERCHTOL  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[61].$HOMEPOS  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[62].$COMMENT  Access: RW  : STRING[32] = 
+Uninitialized
+  Field: $REFPOS1[62].$ENABLED  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[62].$ATPERCH  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[62].$DOUT_TYPE  Access: RW  : INTEGER = 2
+  Field: $REFPOS1[62].$DOUT_INDX  Access: RW  : INTEGER = 0
+  Field: $REFPOS1[62].$PERCHPOS  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[62].$PERCHTOL  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[62].$HOMEPOS  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[63].$COMMENT  Access: RW  : STRING[32] = 
+Uninitialized
+  Field: $REFPOS1[63].$ENABLED  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[63].$ATPERCH  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[63].$DOUT_TYPE  Access: RW  : INTEGER = 2
+  Field: $REFPOS1[63].$DOUT_INDX  Access: RW  : INTEGER = 0
+  Field: $REFPOS1[63].$PERCHPOS  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[63].$PERCHTOL  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[63].$HOMEPOS  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[64].$COMMENT  Access: RW  : STRING[32] = 
+Uninitialized
+  Field: $REFPOS1[64].$ENABLED  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[64].$ATPERCH  Access: RW  : BOOLEAN = FALSE
+  Field: $REFPOS1[64].$DOUT_TYPE  Access: RW  : INTEGER = 2
+  Field: $REFPOS1[64].$DOUT_INDX  Access: RW  : INTEGER = 0
+  Field: $REFPOS1[64].$PERCHPOS  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[64].$PERCHTOL  Access: RW  : ARRAY[9] OF REAL = 
+  [1]  0.000000e+00
+  [2]  0.000000e+00
+  [3]  0.000000e+00
+  [4]  0.000000e+00
+  [5]  0.000000e+00
+  [6]  0.000000e+00
+  [7]  0.000000e+00
+  [8]  0.000000e+00
+  [9]  0.000000e+00
+  Field: $REFPOS1[64].$HOMEPOS  Access: RW  : BOOLEAN = FALSE
+
+ 
+</XMP></PRE>
+</BODY>
+</HTML>
+

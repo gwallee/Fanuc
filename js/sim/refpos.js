@@ -1,4 +1,4 @@
-/* GENERATED from SimBot 18fa97c by tools/sync-simbot.js — edit in SimBot.
+/* GENERATED from SimBot 8dfdd93 by tools/sync-simbot.js — edit in SimBot.
  * Source: SimBot src/refpos.js.
  * Never edit this file: change SimBot's src/, run its tests, then re-run the tool. */
 (function (global) {
@@ -148,8 +148,19 @@ function hasRefPos(text) {
 
 // Parse group 1's reference positions out of a system variable dump.
 //
-// Returns { positions: Map<number, RefPos>, slots, skipped } or null when the
-// text carries no $REFPOS at all. A dump is a couple of megabytes, so the
+// Returns { positions: Map<number, RefPos>, slots, skipped, untaught,
+// unreadable } or null when the text carries no $REFPOS at all.
+//   slots       how many slots the text lists
+//   untaught    slots that are switched off with no window on any axis (the
+//               controller ships 64 of them; "nothing taught" is a state, not
+//               a failure)
+//   unreadable  the slot NUMBERS whose fields could not be read (no position
+//               or tolerance rows): a different thing from untaught, which a
+//               caller has to be able to tell apart
+//   skipped     both of the above that were left out of `positions`
+// Every position carries `unused` (untaught, the same test) and
+// `commentUninit` (the controller's own "Uninitialized", a bare word, as
+// against a comment that is quoted text or an empty string). A dump is a couple of megabytes, so the
 // $REFPOS1 section is cut out once and each entry is read from its own slice
 // rather than searching the whole file per field.
 //
@@ -178,7 +189,8 @@ function parseRefPos(text, opts = {}) {
   // keeps one slot's numbers out of the next slot's.
   const starts = [...section.matchAll(/\$REFPOS1\[(\d+)\]\.\$COMMENT/gi)];
   const positions = new Map();
-  let skipped = 0;
+  let skipped = 0, untaught = 0;
+  const unreadable = [];
 
   for (let k = 0; k < starts.length; k++) {
     const id = Number(starts[k][1]);
@@ -189,16 +201,19 @@ function parseRefPos(text, opts = {}) {
 
     const pos = axisArray(block, 'PERCHPOS');
     const tol = axisArray(block, 'PERCHTOL');
-    if (!pos || !tol) { skipped++; continue; }
+    if (!pos || !tol) { skipped++; unreadable.push(id); continue; }
 
     const enabled = isTrue(scalar(block, 'ENABLED'));
-    const comment = (scalar(block, 'COMMENT') || '').replace(/^'|'$/g, '').trim();
+    const rawComment = (scalar(block, 'COMMENT') || '').trim();
+    const comment = rawComment.replace(/^'|'$/g, '').trim();
 
     // An untaught slot: switched off, no output, and no window on any axis.
     // Sixty-four of these ship with every controller and listing them would
     // bury the handful anyone taught.
     const anyTol = tol.some((v) => v !== 0);
-    if (!enabled && !anyTol && !opts.all) { skipped++; continue; }
+    const unused = !enabled && !anyTol;
+    if (unused) untaught++;
+    if (unused && !opts.all) { skipped++; continue; }
 
     const dtype = Number(scalar(block, 'DOUT_TYPE'));
     const dindx = Math.trunc(Number(scalar(block, 'DOUT_INDX'))) || 0;
@@ -206,7 +221,9 @@ function parseRefPos(text, opts = {}) {
     positions.set(id, {
       id,
       comment,
+      commentUninit: /^Uninitialized$/i.test(rawComment),
       enabled,
+      unused,
       axes: pos.map((v, i) => ({
         // No per-axis enable exists in the file; this is here for editing.
         enabled: true,
@@ -227,7 +244,7 @@ function parseRefPos(text, opts = {}) {
     });
   }
 
-  return { positions, slots: starts.length, skipped };
+  return { positions, slots: starts.length, skipped, untaught, unreadable };
 }
 
 // ------------------------------------------------------------- evaluating
@@ -439,5 +456,206 @@ function teachFrom(joints, { id, tol, comment = '', signal = 0 }) {
 
 const REFPOS_AXES = AXES;
 
-Object.assign(S, { hasRefPos, parseRefPos, refPosProblems, evalRefPos, watchRefPos, signalConflicts, withEdits, isEdited, teachFrom, REFPOS_AXES });
+// ------------------------------------------------------------------ building
+//
+// The other direction. Everything above takes a reference position and asks
+// what it does; this takes the poses you want it to do something about and
+// produces the position. "ON here, OFF there" is how anyone actually thinks
+// about a parked-arm signal, and there are six tolerances to get right by
+// hand against it.
+//
+// The fit is the smallest box. A reference position is a box in joint space
+// (a centre and a half-width per axis), and the controller's output is ON
+// exactly inside it. So the tightest window that holds every point that must
+// be ON is, per axis, the span of those points: centre at the midpoint, half
+// the span as the tolerance, plus a margin so the answer survives a tool
+// change, a mastering touch-up or a warm gearbox. The same property makes the
+// OFF points easy to judge. A point that must be OFF but is inside the
+// tightest box is inside every box that holds the ON points, so NO window can
+// separate them -- that is a finding about the poses, not about the fit, and
+// it is said as one. For an OFF point outside the tightest box, its clearance
+// is the largest margin that still leaves it outside, and the smallest of
+// those over the OFF points is the most margin the whole answer can carry.
+//
+// Angles are used as given. They are pendant angles and the controller
+// compares them without wrapping, so 350 and -10 are different places here.
+
+// A point exactly on the edge of its window is ON (clearance 0 is inside), but
+// the midpoint and half-span are two roundings away from the point that made
+// them. This much keeps an ON point at the extreme from falling out by 1e-15.
+const FIT_EPS = 1e-9;
+
+// An axis whose points span more than this is probably two different
+// situations rather than one parked pose; worth saying, not refusing.
+const WIDE_SPAN_DEG = 90;
+
+// How far a skipped axis' window must reach to cover its whole travel from
+// where it is: the controller has no per-axis switch, so "do not check this
+// axis" is a window nothing can get out of. Without travel limits, a turn.
+const NO_LIMITS_TRAVEL = 360;
+
+// points: [{ joints:[6 pendant degrees], must:'on'|'off', label }]
+// opts:   { margin: degrees added to every checked axis, skip: [axis indices],
+//           limits: [[lo, hi] x 6] travel, used for skipped axes }
+// -> { ok, error, rp, points, findings, onCount, offCount, maxMargin, conflict }
+//
+// `points` echoes each usable point with its verdict against the window as
+// built (inside, clearance, the axis that decides). A point whose joints are
+// not six finite numbers is not usable and is left out, with a finding.
+function fitRefPos(points, opts = {}) {
+  const margin = Number.isFinite(opts.margin) && opts.margin > 0 ? opts.margin : 0;
+  const skip = new Set((opts.skip || []).filter((i) => Number.isInteger(i) && i >= 0 && i < AXES));
+  const limits = Array.isArray(opts.limits) && opts.limits.length >= AXES ? opts.limits : null;
+
+  const findings = [];
+  const usable = [];
+  (points || []).forEach((p, index) => {
+    const ok = p && Array.isArray(p.joints) && p.joints.length >= AXES
+      && p.joints.slice(0, AXES).every((v) => Number.isFinite(v));
+    if (!ok) {
+      findings.push({ kind: 'unusable', index, label: (p && p.label) || `point ${index + 1}` });
+      return;
+    }
+    usable.push({
+      index, label: p.label || `point ${index + 1}`,
+      joints: p.joints.slice(0, AXES), must: p.must === 'off' ? 'off' : 'on',
+    });
+  });
+  const on = usable.filter((p) => p.must === 'on');
+  const off = usable.filter((p) => p.must === 'off');
+  const base = { rp: null, points: [], findings, onCount: on.length, offCount: off.length, maxMargin: null, conflict: false };
+  if (!on.length) {
+    return { ok: false, error: 'give at least one point that must be ON: the window is built around them', ...base };
+  }
+
+  const axes = [];
+  const half = [];     // the tightest half-width per checked axis, before any margin
+  for (let i = 0; i < AXES; i++) {
+    if (skip.has(i)) {
+      const value = on[0].joints[i];
+      const reach = limits
+        ? Math.max(Math.abs(limits[i][0] - value), Math.abs(limits[i][1] - value))
+        : NO_LIMITS_TRAVEL;
+      axes.push({ enabled: true, value, tol: Math.max(reach, 0.001) });
+      half.push(null);
+      continue;
+    }
+    const vs = on.map((p) => p.joints[i]);
+    const lo = Math.min(...vs), hi = Math.max(...vs);
+    const h = (hi - lo) / 2;
+    if (hi - lo > WIDE_SPAN_DEG) findings.push({ kind: 'wide-axis', axis: i, span: hi - lo });
+    axes.push({ enabled: true, value: (lo + hi) / 2, tol: h + margin + FIT_EPS });
+    half.push(h);
+  }
+  const rp = { id: null, comment: '', enabled: true, axes, signal: 0, uop: null, home: false, source: 'typed' };
+
+  // Each OFF point's clearance with NO margin: how much margin would be enough
+  // to swallow it. The smallest is the ceiling on the margin for the lot.
+  const room = (p) => {
+    let c = -Infinity, at = null;
+    for (let i = 0; i < AXES; i++) {
+      if (half[i] === null) continue;                         // a skipped axis never decides
+      const over = Math.abs(p.joints[i] - axes[i].value) - half[i];
+      if (over > c) { c = over; at = i; }
+    }
+    return { c, at };
+  };
+
+  const verdicts = [];
+  let maxMargin = null;
+  for (const p of usable) {
+    const res = evalRefPos(rp, p.joints);
+    const v = {
+      index: p.index, label: p.label, must: p.must, inside: res.at,
+      clearance: res.clearance, axis: res.worst ? res.worst.axis : null,
+    };
+    if (p.must === 'off') {
+      const r = room(p);
+      v.room = r.c;
+      v.roomAxis = r.at;
+      if (maxMargin === null || r.c < maxMargin) maxMargin = r.c;
+      if (r.c <= 0) findings.push({ kind: 'off-inside', index: p.index, label: p.label });
+      else if (res.at) findings.push({ kind: 'margin-too-big', index: p.index, label: p.label, maxMargin: r.c });
+    }
+    verdicts.push(v);
+  }
+  const conflict = findings.some((f) => f.kind === 'off-inside');
+  return {
+    ok: true, error: null, rp, points: verdicts, findings, onCount: on.length, offCount: off.length,
+    // null when nothing must be off: any margin is fine
+    maxMargin: maxMargin === null ? null : Math.max(0, maxMargin),
+    conflict,
+  };
+}
+
+// Where the tool point can be while the output is ON: sample the joint box
+// (low, middle and high of each axis' window, clamped to its travel) through
+// forward kinematics. An axis that is not checked, or whose window is wider
+// than `wide` degrees, is sampled across its travel with more points. The
+// box is a corner-and-middle sample, not a proof, and says so in `samples`;
+// it is the right size of answer for "does ON mean the arm is out of the way".
+//
+//   fk(joints)  -> 4x4 world pose of the tool point (the caller picks the tool)
+//   frame       -> 4x4 user frame to express the extents in, or null for world
+//   opts        { limits: [[lo, hi] x 6], wide: degrees, maxSamples }
+// -> { samples, min, max, size, diagonal, centre, farthest, worldPoints }
+function windowEnvelope(rp, fk, frame, opts = {}) {
+  const limits = Array.isArray(opts.limits) && opts.limits.length >= AXES ? opts.limits : null;
+  const wide = Number.isFinite(opts.wide) ? opts.wide : 90;
+  const cap = Number.isFinite(opts.maxSamples) ? opts.maxSamples : 4000;
+
+  const clampTo = (v, i) => (limits ? Math.min(limits[i][1], Math.max(limits[i][0], v)) : v);
+  const range = rp.axes.map((a, i) => {
+    if (!a.enabled || a.tol === null || a.tol === undefined) {
+      return limits ? [limits[i][0], limits[i][1]] : [a.value - 180, a.value + 180];
+    }
+    return [clampTo(a.value - a.tol, i), clampTo(a.value + a.tol, i)];
+  });
+  const sampleAxis = (i, many) => {
+    const [lo, hi] = range[i];
+    if (hi - lo < 1e-9) return [lo];
+    const n = many ? 5 : 3;
+    return Array.from({ length: n }, (_, k) => lo + ((hi - lo) * k) / (n - 1));
+  };
+  let lists = range.map(([lo, hi], i) => sampleAxis(i, hi - lo > wide));
+  // Five samples on every wide axis can be a lot of forward kinematics; fall
+  // back to three before going over the budget.
+  if (lists.reduce((n, l) => n * l.length, 1) > cap) lists = range.map((_, i) => sampleAxis(i, false));
+
+  const toFrame = frame
+    ? (p) => {
+      const d = [p[0] - frame[0][3], p[1] - frame[1][3], p[2] - frame[2][3]];
+      return [0, 1, 2].map((c) => frame[0][c] * d[0] + frame[1][c] * d[1] + frame[2][c] * d[2]);
+    }
+    : (p) => p;
+  const at = (T) => [T[0][3], T[1][3], T[2][3]];
+
+  const worldPoints = [];
+  const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
+  const j = new Array(AXES).fill(0);
+  const walk = (i) => {
+    if (i === AXES) {
+      const w = at(fk(j.slice()));
+      worldPoints.push(w);
+      const f = toFrame(w);
+      for (let k = 0; k < 3; k++) { if (f[k] < min[k]) min[k] = f[k]; if (f[k] > max[k]) max[k] = f[k]; }
+      return;
+    }
+    for (const v of lists[i]) { j[i] = v; walk(i + 1); }
+  };
+  walk(0);
+
+  const centreWorld = at(fk(rp.axes.map((a) => a.value)));
+  let farthest = 0;
+  for (const w of worldPoints) {
+    farthest = Math.max(farthest, Math.hypot(w[0] - centreWorld[0], w[1] - centreWorld[1], w[2] - centreWorld[2]));
+  }
+  const size = [max[0] - min[0], max[1] - min[1], max[2] - min[2]];
+  return {
+    samples: worldPoints.length, min, max, size, diagonal: Math.hypot(...size),
+    centre: toFrame(centreWorld), farthest, worldPoints,
+  };
+}
+
+Object.assign(S, { hasRefPos, parseRefPos, refPosProblems, evalRefPos, watchRefPos, signalConflicts, withEdits, isEdited, teachFrom, REFPOS_AXES, fitRefPos, windowEnvelope });
 })(typeof window !== 'undefined' ? window : globalThis);

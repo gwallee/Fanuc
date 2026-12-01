@@ -79,6 +79,31 @@ const BRIDGE_BUILD = (() => {
   try { const m = /FANUC_STUDIO_BUILD\s*=\s*'([^']*)'/.exec(fs.readFileSync(path.join(ROOT, 'js', 'version.js'), 'utf8')); return m ? m[1] : null; }
   catch (e) { return null; }
 })();
+/* The bridge's own source, as it was when it started: size and mtime of every
+ * file it has loaded from this folder plus everything under lib/. A build
+ * number cannot catch a file edited without a bump, and a page that expects the
+ * new lib/kcl.js talking to a bridge still running the old one is exactly how a
+ * write goes out in the wrong shape. Compared on /api/ping and before every
+ * robot write. A signed install never changes its files, so it stays quiet. */
+function sourceFiles() {
+  const out = new Set();
+  Object.keys(require.cache).forEach((f) => { if (f.startsWith(ROOT + path.sep) && !f.includes(path.sep + 'node_modules' + path.sep)) out.add(f); });
+  try { fs.readdirSync(path.join(ROOT, 'lib')).filter((f) => /\.js$/.test(f)).forEach((f) => out.add(path.join(ROOT, 'lib', f))); } catch (e) { /* no lib */ }
+  out.add(__filename);
+  return Array.from(out).sort();
+}
+function fingerprint(f) {
+  try { const st = fs.statSync(f); return st.size + ':' + Math.floor(st.mtimeMs); } catch (e) { return 'gone'; }
+}
+const SOURCE_AT_START = new Map(sourceFiles().map((f) => [f, fingerprint(f)]));
+/* Names (relative to this folder) of the loaded files that differ from startup. */
+function changedSources() {
+  const out = [];
+  SOURCE_AT_START.forEach((fp, f) => { if (fingerprint(f) !== fp) out.push(path.relative(ROOT, f).replace(/\\/g, '/')); });
+  return out;
+}
+const STALE_WRITE = /^\/api\/robot\/(upload|delete|comment|regvalue|refpos\/write)$/;
+
 /* A path inside the install folder is deleted with it: never a backup. */
 function insideInstall(p) {
   if (!INSTALL_HOME) return false;
@@ -320,8 +345,19 @@ function spawnUninstall(retired) {
 async function handleApi(req, res, u) {
   const q = u.searchParams;
 
+  // a bridge running code that is no longer what is on disk does not change a robot
+  if (req.method === 'POST' && STALE_WRITE.test(u.pathname)) {
+    const changed = changedSources();
+    if (changed.length) {
+      return json(res, 409, { ok: false, refused: true, stale: true, staleFiles: changed, sentAny: false,
+        error: 'Nothing was sent: the bridge\'s own files changed on disk since it started (' + changed.join(', ') + ') — restart it.' });
+    }
+  }
+
   if (u.pathname === '/api/ping') {
     const out = { ok: true, app: 'fanuc-tp-studio-bridge', version: 2, build: BRIDGE_BUILD };
+    const changed = changedSources();
+    if (changed.length) { out.stale = true; out.staleFiles = changed; }      // its own files changed on disk since it started
     /* who and where only for this PC's own pages, not the LAN */
     if (localCaller(req)) {
       out.me = whoami();
@@ -331,6 +367,35 @@ async function handleApi(req, res, u) {
         update: publishedBuild(), retired: RETIRED ? { message: RETIRED.message, inMs: Math.max(0, RETIRED.at - Date.now()) } : null } : null;
     }
     return json(res, 200, out);
+  }
+
+  if (u.pathname === '/api/simbot' && req.method === 'GET') {
+    // the full path carries this PC's user name: this PC's own pages only (like stateDir on /api/ping)
+    const where = simbotLocation();
+    return json(res, 200, localCaller(req) ? where : { found: where.found, source: where.source });
+  }
+
+  /* Tell the bridge where SimBot.html is. The one setting a page may change
+   * here, so it is as narrow as the others that touch state: this PC only
+   * (loopback, same origin, JSON), an absolute path to a file named
+   * SimBot.html that exists, and nothing else. It is not part of /api/settings,
+   * which any page on the LAN can reach. */
+  if (u.pathname === '/api/simbot/path' && req.method === 'POST') {
+    if (!localCaller(req)) return fail(res, 403, 'SimBot\'s location is set from the page on this PC only.');
+    let payload;
+    try { payload = JSON.parse(await readBody(req)); } catch (e) { return fail(res, 400, 'invalid JSON body'); }
+    const raw = payload && typeof payload.path === 'string' ? payload.path.trim().replace(/^"(.*)"$/, '$1') : '';
+    if (!raw || raw.length > 1024 || /[\0\r\n]/.test(raw)) return fail(res, 400, 'give the full path to SimBot.html');
+    if (!path.isAbsolute(raw)) return fail(res, 400, 'give the FULL path to SimBot.html (starting at the drive), not a relative one');
+    if (!/(^|[\\/])SimBot\.html$/i.test(raw)) return fail(res, 400, 'the path must end in SimBot.html');
+    let isFile = false;
+    try { isFile = fs.statSync(raw).isFile(); } catch (e) { /* not there */ }
+    if (!isFile) return fail(res, 400, 'there is no file at ' + raw);
+    const s = readSettings();
+    s.simbot = path.resolve(raw);
+    if (!writeSettings(s)) return fail(res, 500, 'could not save ' + SETTINGS_FILE);
+    const now = simbotLocation();
+    return json(res, 200, Object.assign({ ok: true, overriddenByEnv: process.env.FANUCSTUDIO_SIMBOT !== undefined }, now));
   }
 
   /* Restart through the launcher, which verifies and installs a newer
@@ -738,7 +803,7 @@ async function handleApi(req, res, u) {
    * Reading is a plain GET. Writing changes what a DO says about where the arm
    * is, so it is the narrowest door in the bridge: this PC only (loopback,
    * same origin, JSON — a LAN phone or another site cannot reach it), only the
-   * three fields lib/kcl.js builds, one write at a time, and nothing is sent
+   * fields lib/kcl.js FIELDS lists (windows, $ENABLED, $DOUT_INDX, $COMMENT), one write at a time, and nothing is sent
    * unless the controller answers a read, no program is running, the slot is
    * still the copy the page edited and the before-values are on disk. Each
    * request goes out once. The reply is what the controller said and a read-back. */
@@ -763,7 +828,7 @@ async function handleApi(req, res, u) {
     if (!t) return fail(res, 400, 'missing or invalid ?ip=');
     try {
       const r = await KCL.readAll(kclGet(t.host));
-      return json(res, 200, { ip: t.ip, via: 'kcl', positions: r.positions, slots: r.slots, ignoreTasks: ignoredTasks() });
+      return json(res, 200, { ip: t.ip, via: 'kcl', positions: r.positions, slots: r.slots, untaught: r.untaught, unreadable: r.unreadable, excerpts: r.excerpts, ignoreTasks: ignoredTasks() });
     } catch (e) {
       return fail(res, 502, 'Reference positions could not be read over KCL: ' + e.message);
     }
@@ -771,16 +836,17 @@ async function handleApi(req, res, u) {
 
   if (u.pathname === '/api/robot/refpos/write' && req.method === 'POST') {
     if (!localCaller(req)) return fail(res, 403, 'Reference positions are written from the page on this PC only.');
+    // taken in the same breath as it is checked: nothing awaited in between, so two requests that
+    // arrive together cannot both pass (the body is read AFTER, inside the try)
     if (refposBusy) return fail(res, 409, 'A reference position write is already running.');
-    const body = await readBody(req);
-    let payload;
-    try { payload = JSON.parse(body); } catch (e) { return fail(res, 400, 'invalid JSON body'); }
-    const { ip, slot, before, after, user, pass } = payload || {};
-    if (!ip || !ROBOT_HOST.test(String(ip).split(':')[0])) return fail(res, 400, 'missing or invalid ip');
-    if (!Number.isInteger(slot)) return fail(res, 400, 'slot must be a whole number');
-    const t = parseTarget(ip);
     refposBusy = true;
     try {
+      let payload;
+      try { payload = JSON.parse(await readBody(req)); } catch (e) { return fail(res, 400, 'invalid JSON body'); }
+      const { ip, slot, before, after, user, pass } = payload || {};
+      if (!ip || !ROBOT_HOST.test(String(ip).split(':')[0])) return fail(res, 400, 'missing or invalid ip');
+      if (!Number.isInteger(slot)) return fail(res, 400, 'slot must be a whole number');
+      const t = parseTarget(ip);
       const result = await KCL.writeSlot({
         get: kclGet(t.host),
         idle: async () => {
@@ -1195,6 +1261,24 @@ function writeSettings(s) {
     console.error('[bridge] could not save ' + SETTINGS_FILE + ': ' + e.message);
     return false;
   }
+}
+
+/* ---- SimBot: a copy kept elsewhere, not shipped here ----
+ * The SimBot button opens SimBot's own screen (its single-file SimBot.html).
+ * Where it is: env FANUCSTUDIO_SIMBOT, else "simbot" in settings.json (a full
+ * path, saved through POST /api/simbot/path), else the sibling checkout
+ * ..\SimBot\SimBot.html beside this folder. Nothing else is guessed, nothing is
+ * downloaded, and nothing is written into ROOT. A page on http://localhost
+ * cannot open a file:// URL, so GET /simbot/SimBot.html serves that ONE file,
+ * read from disk each time (a rebuilt SimBot shows up on the next open). */
+function simbotLocation() {
+  const env = process.env.FANUCSTUDIO_SIMBOT;
+  const set = env !== undefined ? env : readSettings().simbot;
+  const named = typeof set === 'string' && set.trim();
+  const p = named ? path.resolve(set.trim()) : path.resolve(ROOT, '..', 'SimBot', 'SimBot.html');
+  let found = false;
+  try { found = /(^|[\\/])SimBot\.html$/i.test(p) && fs.statSync(p).isFile(); } catch (e) { /* not there */ }
+  return { path: p, found, source: !named ? 'sibling' : env !== undefined ? 'env' : 'settings' };
 }
 
 /* The home folder alone — where a robot with no folder of its own goes. */
@@ -1619,6 +1703,20 @@ function serveStatic(res, pathname) {
 
 const httpServer = http.createServer((req, res) => {
   const u = new URL(req.url, 'http://localhost');
+  // SimBot's page: that one file from wherever simbotLocation() says, GET only
+  if (u.pathname === '/simbot/SimBot.html') {
+    if (req.method !== 'GET') { res.writeHead(405, { Allow: 'GET' }); return res.end(); }
+    const where = simbotLocation();
+    const mine = localCaller(req);          // a path carries this PC's user name: shown to this PC's own pages only
+    if (!where.found) return fail(res, 404, mine
+      ? 'SimBot.html was not found at ' + where.path + ' — set its path from the SimBot button, or in settings.json ("simbot") or FANUCSTUDIO_SIMBOT'
+      : 'SimBot.html was not found on the PC running the bridge');
+    return fs.readFile(where.path, (err, data) => {
+      if (err) return fail(res, 404, mine ? 'SimBot.html could not be read at ' + where.path : 'SimBot.html could not be read on the PC running the bridge');
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.end(data);
+    });
+  }
   if (u.pathname.startsWith('/api/')) {
     trackRobotWrite(req, res, u.pathname);
     handleApi(req, res, u).catch((e) => fail(res, 500, e.message));

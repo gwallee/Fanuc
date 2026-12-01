@@ -1206,8 +1206,8 @@ console.log('\n-- KCL: the requests this app can build --');
   check(K.showUrl(null) === '/KCL/show%20var%20$REFPOS1' && K.showUrl(7) === '/KCL/show%20var%20$REFPOS1[7]', 'show var URLs');
   check(['0', 65, 1.5, -1, NaN].every((s) => { try { K.showUrl(s); return false; } catch (e) { return true; } }), 'a slot outside 1-64 has no show URL');
 
-  const never = ['COMMENT', 'DOUT_TYPE', 'DOUT_INDX', 'ATPERCH', 'HOMEPOS', 'HOMEPOS ', 'perchtol', 'PERCHTOL[1]', 'PERCHTOL;', '', null, undefined, 'PERCHPOS%20%3D%200', '__proto__', 'constructor'];
-  check(never.every((f) => !!K.setPlan(10, f, 1, 1).error), 'only $PERCHPOS, $PERCHTOL and $ENABLED have a plan: $COMMENT, $DOUT_TYPE, $DOUT_INDX, $ATPERCH, $HOMEPOS and anything else are refused');
+  const never = ['DOUT_TYPE', 'ATPERCH', 'DOUT_TYPE ', 'dout_indx', 'COMMENT ', 'DOUT_INDX[1]', 'HOMEPOS', 'HOMEPOS ', 'perchtol', 'PERCHTOL[1]', 'PERCHTOL;', '', null, undefined, 'PERCHPOS%20%3D%200', '__proto__', 'constructor'];
+  check(never.every((f) => !!K.setPlan(10, f, 1, 1).error), 'only the fields in FIELDS have a plan: $DOUT_TYPE, $ATPERCH, $HOMEPOS and anything else are refused (the type, At Perch and the home flag are still not written)');
   check([0, 65, '10', 10.5, -1, null, undefined, NaN, Infinity].every((s) => !!K.setPlan(s, 'ENABLED', null, true).error), 'the slot must be an integer from 1 to 64 (a string "10" is not one)');
   check([0, 7, 1.5, '1', null, undefined, -1].every((i) => !!K.setPlan(10, 'PERCHTOL', i, 1).error), 'an axis is an integer from 1 to 6');
   check([NaN, Infinity, '5', null, undefined, 721, -721, {}].every((v) => !!K.setPlan(10, 'PERCHPOS', 1, v).error) && !!K.setPlan(10, 'PERCHTOL', 1, -0.5).error, 'a value is a finite number of degrees within 720; a tolerance is not negative');
@@ -1221,16 +1221,16 @@ console.log('\n-- KCL: the requests this app can build --');
     const p = K.setPlan(sl, f, ix, v);
     if (p.error) continue;
     built++;
-    if (!K.SAFE_SET.test(p.url) || !/^\$REFPOS1\[\d+\]\.\$(PERCHPOS|PERCHTOL|ENABLED)/.test(p.name) || /[^A-Za-z0-9$\[\].%\-]/.test(p.url.replace('/KCL/', ''))) { bad = p.url; break; }
+    if (!K.SAFE_SET.test(p.url) || !/^\$REFPOS1\[\d+\]\.\$(PERCHPOS|PERCHTOL|ENABLED|DOUT_INDX|COMMENT)/.test(p.name) || /[^A-Za-z0-9$\[\]._()%\-]/.test(p.url.replace('/KCL/', ''))) { bad = p.url; break; }
   }
   check(built > 50 && bad === null, 'of ' + (odd.length * odd.length * odd.length * fields.length) + ' odd combinations, ' + built + ' build a request and every one is inside the allowed shape' + (bad ? ' (NOT: ' + bad + ')' : ''));
-  check(!K.SAFE_SET.test('/KCL/set%20var%20$REFPOS1[10].$DOUT_INDX%20%3D%2033') && !K.SAFE_SET.test('/KCL/set%20var%20$REFPOS1[65].$ENABLED%20%3D%20TRUE') &&
+  check(!K.SAFE_SET.test('/KCL/set%20var%20$REFPOS1[10].$DOUT_TYPE%20%3D%2033') && !K.SAFE_SET.test('/KCL/set%20var%20$REFPOS1[65].$ENABLED%20%3D%20TRUE') &&
     !K.SAFE_SET.test('/KCL/set%20var%20$REFPOS1[10].$PERCHTOL[1]%20%3D%200.0174533;x') && !K.SAFE_SET.test('/KCL/set%20var%20$PARAM_GROUP[1].$SPEEDLIM%20%3D%201') &&
     !K.SAFE_SET.test('/KCL/set%20var%20$REFPOS1[10].$PERCHTOL[7]%20%3D%200.0174533'), 'the last-line filter refuses other fields, slots, axes and trailing text');
   check(K.SAFE_SHOW.test('/KCL/show%20var%20$REFPOS1') && K.SAFE_SHOW.test('/KCL/show%20var%20$REFPOS1[64]') && !K.SAFE_SHOW.test('/KCL/show%20var%20$SPEEDLIM') && !K.SAFE_SHOW.test('/KCL/show%20var%20$REFPOS1[65]'), 'and the read filter allows only $REFPOS1');
 
   // a diff: one set per changed field, enabling last, disabling first
-  const mk = (en, vals, tols) => ({ enabled: en, axes: vals.map((v, i) => ({ value: v, tol: tols[i] })) });
+  const mk = (en, vals, tols) => ({ enabled: en, signal: 0, comment: '', commentUninit: true, axes: vals.map((v, i) => ({ value: v, tol: tols[i] })) });
   const z = [0, 0, 0, 0, 0, 0];
   const b0 = mk(false, z, z);
   check(K.plan(5, b0, b0).error === 'nothing changed' && K.plan(5, b0, mk(false, [0.0004, 0, 0, 0, 0, 0], z)).error === 'nothing changed', 'no change, or one below the file\'s own resolution, is "nothing changed"');
@@ -1256,7 +1256,7 @@ console.log('\n-- KCL: the requests this app can build --');
   check(K.parseSet(setPg('SET VAR $REFPOS1[10].$PERCHTOL[1] = 0.0174533', '0', '5.000000e-01'), sp).landed === false && !!K.parseSet(pg('SET VAR $REFPOS1[10].$PERCHTOL[1] = 0.0174533', 'no values here'), sp).error, 'a different "Value is" is reported as not landed; none at all is an error');
   const bp = K.setPlan(10, 'ENABLED', null, true);
   check(K.parseSet(setPg('SET VAR $REFPOS1[10].$ENABLED = TRUE', 'FALSE', 'TRUE'), bp).landed === true && K.parseSet(setPg('SET VAR $REFPOS1[10].$ENABLED = TRUE', 'FALSE', 'FALSE'), bp).landed === false, 'a BOOLEAN reply is read as TRUE / FALSE');
-  check(K.sameAs(mk(true, [0, -60, 0, 0, 0, 0], [2, 2, 2, 2, 2, 2]), { enabled: true, axes: [0, -60.001, 0, 0, 0, 0].map((v) => ({ value: v, tol: 2.0004 })) }) && !K.sameAs(mk(true, [0, -60, 0, 0, 0, 0], [2, 2, 2, 2, 2, 2]), { enabled: true, axes: [0, -59.9, 0, 0, 0, 0].map((v) => ({ value: v, tol: 2 })) }) && !K.sameAs(mk(true, z, z), { enabled: false, axes: z.map(() => ({ value: 0, tol: 0 })) }), 'a slot is "the same copy" within the file\'s rounding, not beyond it');
+  check(K.sameAs(mk(true, [0, -60, 0, 0, 0, 0], [2, 2, 2, 2, 2, 2]), { enabled: true, signal: 0, comment: '', commentUninit: true, axes: [0, -60.001, 0, 0, 0, 0].map((v) => ({ value: v, tol: 2.0004 })) }) && !K.sameAs(mk(true, [0, -60, 0, 0, 0, 0], [2, 2, 2, 2, 2, 2]), { enabled: true, signal: 0, comment: '', commentUninit: true, axes: [0, -59.9, 0, 0, 0, 0].map((v) => ({ value: v, tol: 2 })) }) && !K.sameAs(mk(true, z, z), { enabled: false, signal: 0, comment: '', commentUninit: true, axes: z.map(() => ({ value: 0, tol: 0 })) }), 'a slot is "the same copy" within the file\'s rounding, not beyond it');
   // two REAL replies from a V9.40 controller (read-only capture, 2026-12-01)
   const fx = (n) => fs.readFileSync(path.join(__dirname, 'fixtures', n), 'utf8');
   const r1 = K.parseShow(fx('kcl-show-refpos1-slot1.html'), 1), r10 = K.parseShow(fx('kcl-show-refpos1-slot10.html'), 10);
@@ -1267,8 +1267,98 @@ console.log('\n-- KCL: the requests this app can build --');
     'a real taught slot reads: Home, DO[33], at perch, J5 -87.409, J6 window 370');
   check(blank && blank.id === 10 && !blank.enabled && blank.axes.every((a) => a.value === 0 && a.tol === 0) && K.positionsOf(r10.text, false).positions.length === 0,
     'a real untaught slot reads with all and is left out without it');
-  check(K.sameAs({ enabled: true, axes: home.axes.map((a) => ({ value: a.value, tol: a.tol })) }, home) && K.plan(1, { enabled: true, axes: home.axes.map((a) => ({ value: a.value, tol: a.tol })) }, { enabled: true, axes: home.axes.map((a, i) => ({ value: a.value, tol: i === 0 ? 4 : a.tol })) }).sets.length === 1,
-    'the real slot is its own baseline, and widening J1 by a degree plans exactly one set');
+  check(K.sameAs({ enabled: true, signal: home.signal, comment: home.comment, commentUninit: !!home.commentUninit, axes: home.axes.map((a) => ({ value: a.value, tol: a.tol })) }, home) && K.plan(1, { enabled: true, signal: home.signal, comment: home.comment, commentUninit: !!home.commentUninit, axes: home.axes.map((a) => ({ value: a.value, tol: a.tol })) }, { enabled: true, signal: home.signal, comment: home.comment, commentUninit: !!home.commentUninit, axes: home.axes.map((a, i) => ({ value: a.value, tol: i === 0 ? 4 : a.tol })) }).sets.length === 3,
+    'the real slot is its own baseline, and widening J1 of an enabled slot by a degree plans three sets: off, the window, on');
+  // the WHOLE listing, as the controller sent it (63 KB, all 64 slots)
+  const fullHtml = fx('kcl-show-refpos1-all.html');
+  const readAllOn = (html) => K.readAll(async (u) => { if (!/show%20var%20\$REFPOS1$/.test(u)) throw new Error('unexpected ' + u); return html; });
+  (global.__async = global.__async || []).push((async () => {
+    const r = await readAllOn(fullHtml);
+    const taught = r.positions.filter((x) => !x.unused);
+    check(r.slots === 64 && r.positions.length === 64 && r.unreadable.length === 0 && r.untaught === 64 - taught.length && taught.length > 0 && taught.length < 64,
+      'the real 64-slot listing: 64 slots, ' + taught.length + ' taught, ' + r.untaught + ' untaught, none unreadable');
+    const h1 = r.positions.filter((x) => x.id === 1)[0], h12 = r.positions.filter((x) => x.id === 12)[0];
+    check(h1 && !h1.unused && h1.comment === 'Home' && h1.signal === 33 && h12 && h12.unused && h12.commentUninit && h12.signal === 0 && !h12.enabled && h12.axes.every((a) => a.value === 0 && a.tol === 0), 'slot 1 is Home on DO[33]; slot 12 is untaught, Uninitialized, zeros, disabled');
+    check(r.positions.every((x, i) => x.id === i + 1), 'every slot 1..64 comes back once, in order');
+    // an untaught slot of the full listing is the same copy the single-slot read sees
+    const one = await K.readSlot(async () => fx('kcl-show-refpos1-slot10.html'), 10);
+    const in10 = r.positions.filter((x) => x.id === 10)[0];
+    check(K.sameAs({ enabled: in10.enabled, signal: in10.signal, comment: in10.comment, commentUninit: !!in10.commentUninit, axes: in10.axes.map((a) => ({ value: a.value, tol: a.tol })) }, one.rp), 'slot 10 in the full listing equals the single-slot read of it');
+    // every slot untaught: 64 slots seen, 64 untaught, nothing taught, nothing unreadable
+    const body10 = K.parseShow(fx('kcl-show-refpos1-slot10.html'), 10).text;
+    const block = body10.slice(body10.search(/\$REFPOS1\[10\]\.\$COMMENT/));
+    const blockEnd = block.search(/\$HOMEPOS[^\n]*\n/);
+    const oneSlot = block.slice(0, blockEnd + block.slice(blockEnd).indexOf('\n') + 1);
+    let all0 = '<html><body><pre>\n   1 SHOW VAR $REFPOS1\n\n[*SYSTEM*] $REFPOS1  Storage: SHADOW  Access: RW  : ARRAY[64] OF REFPOS11_T\n';
+    for (let n = 1; n <= 64; n++) all0 += '  Field: ' + oneSlot.replace(/\[10\]/g, '[' + n + ']');
+    all0 += '</pre></body></html>';
+    const z = await readAllOn(all0);
+    check(z.slots === 64 && z.untaught === 64 && z.unreadable.length === 0 && z.positions.length === 64 && z.positions.every((x) => x.unused), 'a listing with all 64 slots untaught reads as 64 slots, 64 untaught, none unreadable (not as "nothing")');
+    // one slot without its tolerance rows: unreadable, by number, and the others still read
+    const cut = fullHtml.replace(/Field: \$REFPOS1\[5\]\.\$PERCHTOL[\s\S]*?(?=Field: \$REFPOS1\[5\]\.\$HOMEPOS)/, '');
+    check(cut !== fullHtml, 'the cut was made (test of the test)');
+    const c = await readAllOn(cut);
+    check(c.slots === 64 && c.unreadable.length === 1 && c.unreadable[0] === 5 && c.positions.filter((x) => x.id !== 5).length === 63 && !!c.excerpts[5], 'a slot missing its tolerance rows is unreadable by number, with an excerpt, and the rest still read');
+    check(!c.positions.some((x) => x.id === 5), 'an unreadable slot is not guessed at: it is absent, not zero');
+  })());
+  // ---- $DOUT_INDX and $COMMENT: what may be written, how it is built, and every refusal ----
+  const slotShape = (o) => Object.assign({ enabled: false, signal: 0, comment: '', commentUninit: true, axes: [0, 0, 0, 0, 0, 0].map(() => ({ value: 0, tol: 0 })) }, o || {});
+  check(K.FIELDS.DOUT_INDX === 'int' && K.FIELDS.COMMENT === 'string' && Object.keys(K.FIELDS).sort().join() === 'COMMENT,DOUT_INDX,ENABLED,PERCHPOS,PERCHTOL', 'FIELDS is the one list of what is writable: windows, $ENABLED, $DOUT_INDX, $COMMENT');
+  check(urlOf(10, 'DOUT_INDX', null, 205) === '/KCL/set%20var%20$REFPOS1[10].$DOUT_INDX%20%3D%20205' && urlOf(10, 'DOUT_INDX', null, 0).endsWith('%3D%200'), '$DOUT_INDX is a whole number, 0 meaning none');
+  check([-1, 1.5, '5', null, undefined, NaN, 10000, true].every((v) => !!K.setPlan(10, 'DOUT_INDX', null, v).error) && !!K.setPlan(10, 'DOUT_INDX', 1, 5).error, 'a DO number is refused if negative, fractional, text, huge or given an index');
+  check(urlOf(10, 'COMMENT', null, 'Home') === '/KCL/set%20var%20$REFPOS1[10].$COMMENT%20%3D%20%27Home%27', 'a comment goes out in single quotes, URL-encoded by the bridge');
+  check(urlOf(10, 'COMMENT', null, 'A-1 (b)_c.d#e/f+g:h,i') === "/KCL/set%20var%20$REFPOS1[10].$COMMENT%20%3D%20%27A-1%20(b)_c.d%23e%2Ff%2Bg%3Ah%2Ci%27", 'every character of the safe set encodes to what the last-line filter allows');
+  const badComments = ["it's", 'say "hi"', 'a`b', "a'b'c", '\\', 'tab\there', 'line\nbreak', 'nul\0', 'x'.repeat(33), 'café', 'a;b', 'a=b', 'a&b', 'a%b', 'a<b>', 'a[1]', 'a{b}', 'a$b', 'a*b', 'a?b', 'a|b', 'a~b', 'a@b', 'a!b', 'a^b', 12, null, undefined, {}, ['a']];
+  check(badComments.every((c) => !!K.setPlan(10, 'COMMENT', null, c).error), 'a comment with a quote of any kind, a control character, another character, 33 characters, or not text is refused before anything is built (' + badComments.length + ' cases)');
+  check(!!K.setPlan(10, 'COMMENT', null, 'x'.repeat(32)).url && K.setPlan(10, 'COMMENT', null, '').url === '/KCL/set%20var%20$REFPOS1[10].$COMMENT%20%3D%20%27%27', '32 characters and the empty string are allowed');
+  check(!K.SAFE_SET.test('/KCL/set%20var%20$REFPOS1[10].$COMMENT%20%3D%20%27a%27b%27') && !K.SAFE_SET.test('/KCL/set%20var%20$REFPOS1[10].$COMMENT%20%3D%20%27' + 'a'.repeat(33) + '%27') && !K.SAFE_SET.test('/KCL/set%20var%20$REFPOS1[10].$COMMENT%20%3D%20%27a%22b%27') && !K.SAFE_SET.test('/KCL/set%20var%20$REFPOS1[10].$COMMENT%20%3D%20a') && !K.SAFE_SET.test('/KCL/set%20var%20$REFPOS1[10].$DOUT_TYPE%20%3D%202') && !K.SAFE_SET.test('/KCL/set%20var%20$REFPOS1[10].$ATPERCH%20%3D%20TRUE') && !K.SAFE_SET.test('/KCL/set%20var%20$REFPOS1[10].$HOMEPOS%20%3D%20TRUE'),
+    'the last-line filter refuses an encoded quote inside a comment, 33 characters, an unquoted comment, and $DOUT_TYPE, $ATPERCH, $HOMEPOS');
+  const fz = ['a', 'Home', 'x y', '%27', "'", '%22', 'a%27b', '../x', 'a;b'];
+  check(fz.every((c) => { const q = K.setPlan(10, 'COMMENT', null, c); return q.error || (K.SAFE_SET.test(q.url) && !/%22|%5C|%0A|%00/i.test(q.url) && (q.url.match(/%27/g) || []).length === 2); }), 'a built comment URL has exactly its two quotes, whatever was given');
+
+  // the order and the offline rule
+  const names = (pl) => pl.sets.map((x) => x.name.replace('$REFPOS1[5].$', '') + '=' + x.wire);
+  const live = slotShape({ enabled: true, signal: 33, comment: 'Home', commentUninit: false, axes: [0, 0, 0, 0, 0, 0].map(() => ({ value: 0, tol: 5 })) });
+  const moved = (f) => { const a = JSON.parse(JSON.stringify(live)); f(a); return a; };
+  const p1 = K.plan(5, live, moved((a) => { a.axes[0].value = 20; a.axes[1].value = 20; }));
+  check(names(p1)[0] === 'ENABLED=FALSE' && names(p1)[names(p1).length - 1] === 'ENABLED=TRUE' && names(p1).length === 4 && p1.offline === 'goes dark for the write', 'an ENABLED slot whose angles change is taken offline first and enabled last, never driven by a window in between (' + names(p1).join(' ') + ')');
+  const p2 = K.plan(5, live, moved((a) => { a.axes[2].tol = 9; }));
+  check(names(p2).join() === 'ENABLED=FALSE,PERCHTOL[3]=0.1570796,ENABLED=TRUE', 'the same for a window change alone');
+  const p3 = K.plan(5, live, moved((a) => { a.comment = 'Spare'; }));
+  check(names(p3).join() === 'COMMENT=%27Spare%27' && p3.offline === null, 'a comment alone does not take a live slot offline: it cannot move the signal');
+  const p4 = K.plan(5, live, moved((a) => { a.enabled = false; a.axes[0].value = 7; }));
+  check(names(p4).join() === 'ENABLED=FALSE,PERCHPOS[1]=0.1221730' && p4.offline === 'is switched off first', 'switching off first, then the changes, and no enable at the end');
+  const off = slotShape({ comment: 'x', commentUninit: false });
+  const p5 = K.plan(5, off, slotShape({ enabled: true, signal: 40, comment: 'Pick', commentUninit: false, axes: [10, 0, 0, 0, 0, 0].map((v, i) => ({ value: v, tol: i < 2 ? 3 : 0 })) }));
+  check(names(p5).join() === 'PERCHPOS[1]=0.1745329,PERCHTOL[1]=0.0523599,PERCHTOL[2]=0.0523599,DOUT_INDX=40,COMMENT=%27Pick%27,ENABLED=TRUE', 'turning a slot on: angles, windows, DO number, comment, then $ENABLED last (' + names(p5).join(' ') + ')');
+  check(p5.offline === null, 'and nothing was live, so nothing goes dark');
+  const ordA = K.plan(5, off, slotShape({ comment: 'x', commentUninit: false, axes: [5, 6, 0, 0, 0, 0].map((v, i) => ({ value: v, tol: i < 2 ? 1 : 0 })) }));
+  check(names(ordA).slice(0, 2).every((x) => /^PERCHPOS/.test(x)) && names(ordA).slice(2).every((x) => /^PERCHTOL/.test(x)), 'all the angles come before all the windows');
+
+  // refusals in the plan
+  check(/cannot change while the position is enabled/.test(K.plan(5, live, moved((a) => { a.signal = 34; })).error) && /cannot change while the position is enabled/.test(K.plan(5, live, moved((a) => { a.signal = 34; a.enabled = false; })).error), 'a DO number does not change on a slot that is enabled on the robot, even in the same write that switches it off: the message says to disable first');
+  check(/at least one axis/.test(K.plan(5, slotShape(), slotShape({ enabled: true })).error), 'an enabled position with every window at zero is refused');
+  check(/Uninitialized/.test(K.plan(5, off, slotShape({ commentUninit: true })).error) && K.plan(5, slotShape(), slotShape({ axes: [1, 0, 0, 0, 0, 0].map((v) => ({ value: v, tol: 0 })) })).sets.length === 1, 'a comment cannot be put back to Uninitialized; an Uninitialized one left alone is not a change');
+  check(K.plan(5, slotShape(), slotShape({ commentUninit: false, comment: '' })).sets[0].name.endsWith('$COMMENT'), 'writing an empty comment to an Uninitialized slot IS a change (they are different states)');
+  check(!!K.plan(5, slotShape({ signal: 5 }), slotShape({ signal: 'x' })).error && !!K.plan(5, slotShape(), slotShape({ comment: 5 })).error && !!K.plan(5, slotShape(), slotShape({ signal: 10000 })).error && !!K.plan(5, slotShape(), Object.assign(slotShape(), { commentUninit: 'no' })).error, 'a malformed DO number, comment or flag is refused');
+
+  // the baseline: Uninitialized is not the empty string
+  const rpU = { enabled: false, signal: 0, comment: 'Uninitialized', commentUninit: true, axes: [0, 0, 0, 0, 0, 0].map(() => ({ value: 0, tol: 0 })) };
+  check(K.sameAs(slotShape(), rpU) && !K.sameAs(slotShape({ commentUninit: false, comment: '' }), rpU) && !K.sameAs(slotShape(), Object.assign({}, rpU, { commentUninit: false, comment: '' })), 'baseline: Uninitialized matches only Uninitialized, not an empty comment either way');
+  check(!K.sameAs(slotShape({ signal: 5 }), rpU) && !K.sameAs(slotShape(), Object.assign({}, rpU, { signal: 5 })) && K.sameAs(slotShape({ comment: 'a', commentUninit: false }), Object.assign({}, rpU, { comment: 'a', commentUninit: false })) && !K.sameAs(slotShape({ comment: 'a', commentUninit: false }), Object.assign({}, rpU, { comment: 'b', commentUninit: false })), 'baseline covers the DO number and the comment text');
+
+  // replies: INTEGER and STRING read strictly
+  const dIp = K.setPlan(10, 'DOUT_INDX', null, 205), cSp = K.setPlan(10, 'COMMENT', null, 'Home');
+  const rpl = (cmd, was, is) => pg(cmd, 'Value was: ' + was + '\nValue is:  ' + is);
+  const okI = K.parseSet(rpl('SET VAR $REFPOS1[10].$DOUT_INDX = 205', '0', '205'), dIp);
+  check(okI.landed && okI.was === 0 && okI.is === 205 && !K.parseSet(rpl('SET VAR $REFPOS1[10].$DOUT_INDX = 205', '0', '204'), dIp).landed, 'an INTEGER reply: was and is as whole numbers; a different value is not landed');
+  check(['0.5', 'x', '', '2e2'].every((v) => !!K.parseSet(rpl('SET VAR $REFPOS1[10].$DOUT_INDX = 205', '0', v), dIp).error) && !!K.parseSet(rpl('SET VAR $REFPOS1[10].$DOUT_INDX = 205', 'x', '205'), dIp).error, 'an INTEGER reply that is not a whole number is a refusal, not a guess');
+  const okS = K.parseSet(rpl("SET VAR $REFPOS1[10].$COMMENT = 'Home'", 'Uninitialized', "'Home'"), cSp);
+  check(okS.landed && okS.was.uninit === true && okS.is.text === 'Home', 'a STRING reply: quoted text, and the bare word Uninitialized for a slot never written');
+  check(K.parseSet(rpl("SET VAR $REFPOS1[10].$COMMENT = 'Home'", "'Old name'", "'Home'"), cSp).was.text === 'Old name' && !K.parseSet(rpl("SET VAR $REFPOS1[10].$COMMENT = 'Home'", "''", "'Hom'"), cSp).landed, 'a previous comment with spaces reads whole; a different one is not landed');
+  check(['Home', '"Home"', '', "'Home", "Home'"].every((v) => !!K.parseSet(rpl("SET VAR $REFPOS1[10].$COMMENT = 'Home'", "''", v), cSp).error), 'a STRING reply that is unquoted, double-quoted, empty or half-quoted is a refusal');
+  check(!!K.parseSet(pg('SET VAR $REFPOS1[10].$COMMENT = x', 'Value is: \'Home\''), cSp).error && !!K.parseSet(pg('SET VAR $REFPOS1[10].$DOUT_INDX = 205', 'Value is: 205'), dIp).error, 'a reply with no "Value was" is refused: it cannot be checked against what was read');
+  check(!!K.parseSet(rpl('SET VAR $REFPOS1[10].$DOUT_TYPE = 2', '2', '2'), dIp).error && !!K.parseSet(rpl('SET VAR $REFPOS1[10].$DOUT_INDX[1] = 205', '0', '205'), dIp).error, 'a reply that echoes another field of the same slot is not an answer');
   const two = 'TASK STATES:\n\n1     ATSHELL RUNNING @ 3 in MAIN of ATSHELL\n\n2     MAINPROG RUNNING @ 12 in MAIN of MAINPROG\n\n3  X status = ABORTED\n\nPROGRAM STATES:\n';
   const vaK = require('../js/vaparse.js');
   const ts0 = K.taskStates(two, vaK), ts1 = K.taskStates(two, vaK, ['atshell']), ts2 = K.taskStates(two, vaK, ['ATSHELL', 'MAINPROG']);
@@ -1283,9 +1373,12 @@ console.log('\n-- KCL: the requests this app can build --');
 
 require('./dac-tests.js').run(check);
 
-console.log('');
-if (failures) {
-  console.error(failures + ' test(s) failed');
-  process.exit(1);
-}
-console.log('All tests passed.');
+// checks that need an await (KCL reads) were queued as promises
+Promise.all(global.__async || []).catch((e) => { check(false, 'async check threw: ' + (e && e.stack || e)); }).then(() => {
+  console.log('');
+  if (failures) {
+    console.error(failures + ' test(s) failed');
+    process.exit(1);
+  }
+  console.log('All tests passed.');
+});
