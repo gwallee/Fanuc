@@ -78,6 +78,7 @@
     checksOpen: {},        // {rule: bool} transient expand state in the Checks tab
     xrefOpen: {},          // {itemKey: true} expanded items in Cross-reference
     xrefFolded: {},        // {sectionId: true} sections collapsed in Cross-reference (saved)
+    refZone: false,       // Positions tab: draw the tool point's zone for the selected reference position (saved)
     refShowUnused: false, // Positions tab: list the reference position slots nobody has taught (saved)
     xrefHideUnused: false,// Cross-reference: leave out items no program touches (saved)
     xrefFilter: '',
@@ -258,6 +259,7 @@
       if (p.xrefFolded && typeof p.xrefFolded === 'object') state.xrefFolded = p.xrefFolded;
       if (typeof p.xrefHideUnused === 'boolean') state.xrefHideUnused = p.xrefHideUnused;
       if (typeof p.refShowUnused === 'boolean') state.refShowUnused = p.refShowUnused;
+      if (typeof p.refZone === 'boolean') state.refZone = p.refZone;
       if ([5000, 15000, 60000, 0].indexOf(p.liveEvery) !== -1) state.liveEvery = p.liveEvery;
     } catch (e) { /* defaults */ }
     try {
@@ -275,7 +277,7 @@
         flowLayout: state.flowLayout, flowGaps: state.flowGaps, flowDetail: state.flowDetail,
         flowShow: state.flowShow, flowStructure: state.flowStructure, flowExpand: state.flowExpand,
         flowMini: state.flowMini, flowHideNav: state.flowHideNav, hideNav: state.hideNav,
-        xrefFolded: state.xrefFolded, xrefHideUnused: state.xrefHideUnused, refShowUnused: state.refShowUnused, liveEvery: state.liveEvery,
+        xrefFolded: state.xrefFolded, xrefHideUnused: state.xrefHideUnused, refShowUnused: state.refShowUnused, refZone: state.refZone, liveEvery: state.liveEvery,
         lastRobot: state.lastRobot || null, backupPick: state.backupPick,
         theme: state.theme, splitPct: state.splitPct,
         showAllProgs: state.showAllProgs, showData: state.showData, pathOpen: state.pathOpen, dataSeg: state.dataSeg,
@@ -8080,7 +8082,7 @@
       var rv = rp && SK.refVerdict(rp);
       if (!rv) return null;
       return { title: 'Ref ' + rp.id + (rp.comment ? ' ' + rp.comment : '') + (rp.signal ? ' · DO[' + rp.signal + ']' : ''),
-        v: rv, opts: { label: 'ref ' + rp.id }, rep: null, row: null };
+        v: rv, opts: { label: 'ref ' + rp.id, zone: state.refZone ? SK.refZone(state.sim, rp, refZoneTool()) : null }, rep: null, row: null };
     }
     if (sel.kind === 'P') {
       var pr = state.programs[sel.prog], pos = null;
@@ -8808,6 +8810,15 @@
     return b;
   }
 
+  /* The tool the zone is drawn for: the one picked, else the lowest-numbered tool this library has
+   * (a tool is what "the TCP" means), else the faceplate. */
+  function refZoneTool() {
+    var t = state.sim && state.sim.frames && state.sim.frames.utool || {};
+    var keys = Object.keys(t).map(Number).filter(function (n) { return n > 0; }).sort(function (a, b) { return a - b; });
+    if (state.refZoneTool !== undefined && state.refZoneTool !== null && (state.refZoneTool === 0 || t[state.refZoneTool])) return state.refZoneTool;
+    return keys.length ? keys[0] : 0;
+  }
+
   /* A change in the position editor re-renders it, which would drop the focus a Tab
    * was just moving: J1 angle -> Tab -> J2 angle must land on J2. The commit runs after
    * the browser has moved the focus; whatever editor control then has it (they are
@@ -8919,6 +8930,21 @@
       }
     }
     box.appendChild(grid);
+    // where the tool point is while this is on: drawn in the view beside the arm
+    var zoneRow = h('div', { class: 'ref-zone' });
+    zoneRow.appendChild(h('label', { title: 'Draw where the tool point can be while the output is ON: the whole window, sampled at its corners and middles' }, [
+      checkbox(state.refZone, 'Show zone', function (v) { state.refZone = v; savePrefs(); render(); }), document.createTextNode(' show the tool point zone')]));
+    if (state.refZone) {
+      var tools = Object.keys((state.sim && state.sim.frames && state.sim.frames.utool) || {}).map(Number).filter(function (n) { return n > 0; }).sort(function (a, b) { return a - b; });
+      var sel = h('select', { 'aria-label': 'Tool for the zone' });
+      [0].concat(tools).forEach(function (n) { sel.appendChild(h('option', { value: String(n), text: n ? 'UT' + n : 'faceplate' })); });
+      sel.value = String(refZoneTool());
+      sel.addEventListener('change', function () { state.refZoneTool = parseInt(sel.value, 10); render(); });
+      zoneRow.appendChild(sel);
+      var z = state.sim && SK.refZone(state.sim, rp, refZoneTool());
+      if (z) zoneRow.appendChild(h('span', { class: 'muted', text: z.size.map(function (v) { return v.toFixed(0); }).join(' \u00d7 ') + ' mm, up to ' + z.farthest.toFixed(0) + ' mm from the middle' }));
+    }
+    box.appendChild(zoneRow);
     if (sendable) box.appendChild(h('div', { class: 'muted', text: 'Send writes angles, windows, DO, name and enabled, once each, with no confirm box: the result below says what landed.' }));
     var wr = rp.signal ? (writers[rp.signal] || []) : [];
     if (wr.length) {

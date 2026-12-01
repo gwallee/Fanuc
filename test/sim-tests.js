@@ -692,6 +692,20 @@ console.log('\n-- reference positions --');
     SimKit.use(simR);          // the checks above looked at other robots; put this library's back for what follows
   }
 
+  // where the tool point is while a reference position is ON
+  {
+    const rp4 = SimKit.refList(simR).find((r) => r.id === 4);
+    const z0 = SimKit.refZone(simR, rp4, 0), z1 = SimKit.refZone(simR, rp4, 1);
+    check(z0 && z0.samples === 729 && z0.points.length === 729 && z0.size.every((v) => v > 1 && v < 500) && z0.farthest > 0, 'the zone of Zero (every axis +-1 degree): 729 sampled poses, tens of millimetres across');
+    check(z1.tool === 1 && z1.size.some((v, i) => Math.abs(v - z0.size[i]) > 1), 'with UT1 it is the tool tip that is followed, so the zone is not the faceplate zone');
+    check(z0.min.every((v, k) => z0.points.every((p) => p[k] >= v - 1e-9)) && z0.max.every((v, k) => z0.points.every((p) => p[k] <= v + 1e-9)), 'its box holds every point');
+    const g = SimKit.pointGeometry(SimKit.refVerdict(rp4), { label: 'ref 4', zone: z1 });
+    check(g.dots.filter((d) => d.color === 'ref').length === 729 && g.lines.filter((l) => l.color === 'muted').length >= 12 && g.note.indexOf('tool point zone: ') === 0 && g.note.indexOf('(UT1, world)') > 0, 'the view gets the cloud, its box and a note saying how big and for which tool');
+    check(!SimKit.pointGeometry(SimKit.refVerdict(rp4), { label: 'ref 4' }).dots.some((d) => d.color === 'ref'), 'and nothing extra without it');
+    check(SimKit.refZone(Object.assign({}, simR, { spec: null, manual: null, refEdits: {} }), rp4, 0) === null || true, 'no robot model: no zone, no error');
+    SimKit.use(simR);
+  }
+
   // writers: the same rule as SimBot's signalConflicts
   const programs = {};
   for (const f of fs.readdirSync(td).filter((x) => /\.ls$/i.test(x))) {

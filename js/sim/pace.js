@@ -1,4 +1,4 @@
-/* GENERATED from SimBot 8dfdd93 by tools/sync-simbot.js — edit in SimBot.
+/* GENERATED from SimBot ad1fe9f by tools/sync-simbot.js — edit in SimBot.
  * Source: SimBot src/pace.js.
  * Never edit this file: change SimBot's src/, run its tests, then re-run the tool. */
 (function (global) {
