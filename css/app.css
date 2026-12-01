@@ -1157,6 +1157,10 @@ tr:last-child td { border-bottom: none; }
 .bp-folder:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .bp-folder:disabled { cursor: default; opacity: 0.6; }
 .bp-folder:disabled:hover { border-color: var(--line); color: var(--muted); }
+/* The name prefix sits beside the path: the same chip, short, and never the
+ * thing that widens the column. */
+.bp-dest { display: inline-flex; align-items: center; gap: 6px; }
+.bp-prefix { max-width: 18ch; }
 /* Pushed right so the results read as a column down the list rather than
  * jittering left and right with each robot's name length. */
 .bp-result { margin-left: auto; font-size: 11.5px; color: var(--faint); }

@@ -737,6 +737,52 @@ async function simbotTests() {
     const b2 = await post('/api/robot/backup', { ip: ROBOT, dest });
     check(path.basename(b2.folder).endsWith('_02'), 'second backup today increments to _02: ' + path.basename(b2.folder));
 
+    /* The name prefix is a saved per-robot choice, so this needs a robots.json
+     * of its own — a test must never write the developer's. Same mock robot,
+     * its own bridge and its own state folder. */
+    console.log('\n-- backup folder names: the robot-name prefix can be switched off --');
+    const pfState = fs.mkdtempSync(path.join(os.tmpdir(), 'fs-prefix-state-'));
+    const pfPort = 8666;
+    const pfSrv = spawn(process.execPath, [path.join(__dirname, '..', 'server.js'), String(pfPort)], {
+      stdio: 'ignore', env: Object.assign({}, process.env, { FANUCSTUDIO_STATE: pfState })
+    });
+    await new Promise((res2) => setTimeout(res2, 700));
+    const pfBase = 'http://127.0.0.1:' + pfPort;
+    const pfPost = async (route, body) => (await fetch(pfBase + route, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+    })).json();
+    try {
+      const pfDest = fs.mkdtempSync(path.join(os.tmpdir(), 'fanuc-bk-pfx-'));
+      let p1 = await pfPost('/api/robot/backup', { ip: ROBOT, dest: pfDest });
+      check(path.basename(p1.folder) === ROBOT.replace(/[:.]/g, '-') + '_' + today + '_01',
+        'a robot nobody has configured is prefixed as before: ' + path.basename(p1.folder));
+      let saved = await pfPost('/api/robots/prefix', { ip: ROBOT, prefix: false });
+      check((saved.robots || []).some((r) => r.ip === ROBOT && r.namePrefix === false), 'the choice is saved against the robot');
+      /* The _NN counter belongs to the folder name it is counting, so the
+       * unprefixed folders start their own run. Two shapes in one folder is
+       * the price of changing your mind; neither ever overwrites the other. */
+      p1 = await pfPost('/api/robot/backup', { ip: ROBOT, dest: pfDest });
+      check(path.basename(p1.folder) === today + '_01',
+        'prefix off: the folder is the date alone: ' + path.basename(p1.folder));
+      check(fs.existsSync(path.join(p1.folder, 'MAIN.LS')), 'and the files are in it');
+      /* A reconnect rewrites the entry: the naming choice must survive it. */
+      await pfPost('/api/robots/remember', { ip: ROBOT, name: 'CELL4' });
+      p1 = await pfPost('/api/robot/backup', { ip: ROBOT, dest: pfDest });
+      check(path.basename(p1.folder) === today + '_02', 'remembering the robot again does not turn the prefix back on');
+      saved = await pfPost('/api/robots/prefix', { ip: ROBOT, prefix: true });
+      check((saved.robots || []).every((r) => r.namePrefix === undefined), 'switching it back on leaves nothing behind in robots.json');
+      p1 = await pfPost('/api/robot/backup', { ip: ROBOT, dest: pfDest });
+      check(path.basename(p1.folder) === ROBOT.replace(/[:.]/g, '-') + '_' + today + '_02',
+        'and the name is back in front, where its own count left off: ' + path.basename(p1.folder));
+      const refused = await fetch(pfBase + '/api/robots/prefix', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ip: 'not an ip', prefix: false })
+      });
+      check(refused.status === 400, 'a call without a real address is refused');
+    } finally {
+      pfSrv.kill();
+      try { fs.rmSync(pfState, { recursive: true, force: true }); } catch (e) { /* temp dir */ }
+    }
+
     console.log('\n-- device-root controller (real FANUC layout: fr:/mc:/md:...) --');
     const drFiles = { 'MAIN.LS': '/PROG MAIN\n/MN\n   1:  R[1]=7 ;\n/END\n', 'NUMREG.VA': "[1] = 7  'x'\n" };
     const drServer = await startMockFtp(FTP_PORT + 1, drFiles, { deviceRoot: true });

@@ -1842,6 +1842,16 @@
     }).catch(function (e) { toast('Could not use that folder: ' + e.message); });
   }
 
+  /* Whether this robot's dated folders are named after it. The bridge keeps
+   * it with the folder, because it is the same decision: where this cell's
+   * backups go, and what they are called when they get there. */
+  function setRobotPrefix(ip, on) {
+    postJSON('/api/robots/prefix', { ip: ip, prefix: !!on }).then(function (b) {
+      state.knownRobots = b.robots || state.knownRobots;
+      render();
+    }).catch(function (e) { toast('Could not save that: ' + e.message); });
+  }
+
   /* ---- folder picker ----
    * A browser cannot hand a server a filesystem path — a folder input gives
    * file names and nothing else — and the folders that matter here are the
@@ -9873,6 +9883,21 @@
         }
       });
       folderBtn.disabled = running;
+      /* Beside the path because it is the other half of the same answer:
+       * where the backup lands, and what the folder is called. One robot
+       * filing into its own project folder does not need its name on every
+       * dated folder inside it; four sharing one folder do. */
+      var prefixOn = r.namePrefix !== false;
+      var day = new Date().toISOString().slice(0, 10);
+      var stem = (r.name || r.ip.replace(/[:.]/g, '-')) + '_';
+      var prefixBtn = h('button', {
+        class: 'bp-folder bp-prefix' + (prefixOn ? ' set' : ''),
+        text: prefixOn ? stem : 'no name',
+        title: 'Backups land in ' + (prefixOn ? stem : '') + day + '_01. Click to ' +
+          (prefixOn ? 'drop the robot name — for a folder only this robot files into' : 'put the robot name back in front'),
+        onclick: function () { setRobotPrefix(r.ip, !prefixOn); }
+      });
+      prefixBtn.disabled = running;
       /* Connect + pull every program, one gesture — the same import the
        * Programs section offers, reached without opening it. */
       var impBtn = h('button', {
@@ -9917,7 +9942,7 @@
           onclick: function () { seedCreds(); connectRobot(r.ip); }
         })]),
         h('td', {}, [h('span', { class: 'sr-ip mono', text: r.ip })]),
-        h('td', {}, [folderBtn]),
+        h('td', {}, [h('span', { class: 'bp-dest' }, [folderBtn, prefixBtn])]),
         h('td', { class: 'sr-actions' }, [impBtn, quickBtn]),
         h('td', {}, [res]),
         h('td', {}, [h('span', {

@@ -450,6 +450,7 @@ async function handleApi(req, res, u) {
       name: name,
       ftpUser: cleanLabel(payload.ftpUser, 32),   // never the password
       folder: prev ? (prev.folder || null) : null,  // set once; reconnecting must not clear it
+      namePrefix: (prev && prev.namePrefix === false) ? false : undefined,   // same: a naming choice, not a connection fact
       lastSeen: new Date().toISOString()
     });
     writeRobots(list);
@@ -476,6 +477,27 @@ async function handleApi(req, res, u) {
     const hit = list.find((r) => r.ip === String(ip));
     if (hit) hit.folder = folder;
     else list.unshift({ ip: String(ip), name: null, ftpUser: null, folder: folder, lastSeen: null });
+    if (!writeRobots(list)) return fail(res, 500, 'could not save ' + ROBOTS_FILE);
+    return json(res, 200, { robots: readRobots() });
+  }
+
+  /* Whether this robot's backup folders carry its name. Its own call, not a
+   * field on the folder one: a naming toggle must never be able to clear a
+   * folder path, nor a folder change to quietly turn the prefix back on. */
+  if (u.pathname === '/api/robots/prefix' && req.method === 'POST') {
+    let payload;
+    try { payload = JSON.parse(await readBody(req)); } catch (e) { return fail(res, 400, 'invalid JSON body'); }
+    const ip = payload && payload.ip;
+    if (!ip || !ROBOT_HOST.test(String(ip).split(':')[0])) return fail(res, 400, 'missing or invalid ip');
+    const on = payload.prefix !== false;
+    const list = readRobots();
+    const hit = list.find((r) => r.ip === String(ip));
+    if (hit) {
+      if (on) delete hit.namePrefix;        // on is the default: say nothing
+      else hit.namePrefix = false;
+    } else if (!on) {
+      list.unshift({ ip: String(ip), name: null, ftpUser: null, folder: null, namePrefix: false, lastSeen: null });
+    }
     if (!writeRobots(list)) return fail(res, 500, 'could not save ' + ROBOTS_FILE);
     return json(res, 200, { robots: readRobots() });
   }
@@ -1078,8 +1100,9 @@ async function handleApi(req, res, u) {
     return json(res, 200, result);
   }
 
-  /* Full backup over FTP into <name-or-ip>_<YYYY-MM-DD>_<NN>/, under the
-   * saved home folder unless this call names somewhere else. */
+  /* Full backup over FTP into <name-or-ip>_<YYYY-MM-DD>_<NN>/ — the name is
+   * dropped where this robot's prefix is off — under the saved home folder
+   * unless this call names somewhere else. */
   if (u.pathname === '/api/robot/backup' && req.method === 'POST') {
     let payload;
     try { payload = JSON.parse(await readBody(req)); } catch (e) { return fail(res, 400, 'invalid JSON body'); }
@@ -1302,6 +1325,16 @@ function robotFolder(ip) {
   return (r && r.folder) ? path.resolve(r.folder) : null;
 }
 
+/* Do this robot's dated backup folders start with its name? A cell with
+ * four robots needs it to tell them apart; a cell with one files into its own
+ * project folder, where the same name in front of every folder is noise. On
+ * unless this robot was explicitly switched off, so nothing changes for a
+ * robot list written before the toggle existed. */
+function robotNamePrefix(ip) {
+  const r = readRobots().find((x) => x.ip === String(ip));
+  return !(r && r.namePrefix === false);
+}
+
 /* A mapped drive that isn't mapped in this login session, or a share that is
  * down, has to be said out loud BEFORE a sweep of eight robots starts —
  * never discovered halfway through on the first write. */
@@ -1356,14 +1389,16 @@ function startingPlaces() {
   return places;
 }
 
-/* Pull the files off one robot's MD: into <name-or-ip>_<YYYY-MM-DD>_<NN>/.
+/* Pull the files off one robot's MD: into <name-or-ip>_<YYYY-MM-DD>_<NN>/,
+ * or <YYYY-MM-DD>_<NN>/ where this robot's name prefix is switched off.
  * Shared by the single-robot buttons and the back-up-every-robot sweep, so a
  * batch backup is indistinguishable from four taken by hand — same folder
  * names, same contents, and the Compare tab loads either as a baseline.
  * onFile is called after each file so a caller can stream progress. */
 async function backupRobot(t, user, pass, mode, destRoot, onFile) {
   const name = await robotName(t.host);
-  const base = (name || t.ip.replace(/[:.]/g, '-')) + '_' + new Date().toISOString().slice(0, 10);
+  const day = new Date().toISOString().slice(0, 10);
+  const base = robotNamePrefix(t.ip) ? (name || t.ip.replace(/[:.]/g, '-')) + '_' + day : day;
   fs.mkdirSync(destRoot, { recursive: true });
   let nn = 1;
   for (const e of fs.readdirSync(destRoot)) {
