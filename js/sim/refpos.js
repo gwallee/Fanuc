@@ -1,4 +1,4 @@
-/* GENERATED from SimBot ad1fe9f by tools/sync-simbot.js — edit in SimBot.
+/* GENERATED from SimBot 94d4e57 by tools/sync-simbot.js — edit in SimBot.
  * Source: SimBot src/refpos.js.
  * Never edit this file: change SimBot's src/, run its tests, then re-run the tool. */
 (function (global) {
@@ -657,5 +657,49 @@ function windowEnvelope(rp, fk, frame, opts = {}) {
   };
 }
 
-Object.assign(S, { hasRefPos, parseRefPos, refPosProblems, evalRefPos, watchRefPos, signalConflicts, withEdits, isEdited, teachFrom, REFPOS_AXES, fitRefPos, windowEnvelope });
+// The shape of the zone, not just its bounding box. The tool point is inside a
+// reference position's window only when the JOINTS are inside it, and the set
+// of tool points that is -- the joint window pushed through forward
+// kinematics -- is a curved solid. Its bounding box is much bigger than it and
+// a tool point inside the box is very often ON in no sense at all: other
+// joint combinations reach the same place. So the zone is drawn as its own
+// surface: the three position axes' window as a cube (u, v, w from 0 to 1),
+// its twelve edges and the twelve lines across the middle of its faces, each
+// carried through fk as a polyline. The wrist stays at the window's centre
+// here (windowEnvelope's cloud is what includes the wrist moving the tool).
+function windowSurface(rp, fk, opts = {}) {
+  const limits = Array.isArray(opts.limits) && opts.limits.length >= AXES ? opts.limits : null;
+  const steps = Number.isInteger(opts.steps) && opts.steps >= 2 ? opts.steps : 16;
+  const range = [0, 1, 2].map((i) => {
+    const a = rp.axes[i];
+    const lo = a.value - (a.tol || 0), hi = a.value + (a.tol || 0);
+    return limits ? [Math.max(limits[i][0], lo), Math.min(limits[i][1], hi)] : [lo, hi];
+  });
+  const base = rp.axes.map((a) => a.value);
+  const at = (u) => {
+    const q = base.slice();
+    for (let i = 0; i < 3; i++) q[i] = range[i][0] + (range[i][1] - range[i][0]) * u[i];
+    const T = fk(q);
+    return [T[0][3], T[1][3], T[2][3]];
+  };
+  const polylines = [];
+  for (let axis = 0; axis < 3; axis++) {
+    if (range[axis][1] - range[axis][0] < 1e-9) continue;
+    const [b, c] = [0, 1, 2].filter((i) => i !== axis);
+    // the other two at an end each (an edge) or one at its middle and one at an end (a face's middle line)
+    const combos = [[0, 0], [0, 1], [1, 0], [1, 1], [0.5, 0], [0.5, 1], [0, 0.5], [1, 0.5]];
+    for (const [vb, vc] of combos) {
+      const pts = [];
+      for (let k = 0; k <= steps; k++) {
+        const u = [0, 0, 0];
+        u[axis] = k / steps; u[b] = vb; u[c] = vc;
+        pts.push(at(u));
+      }
+      polylines.push(pts);
+    }
+  }
+  return { polylines };
+}
+
+Object.assign(S, { hasRefPos, parseRefPos, refPosProblems, evalRefPos, watchRefPos, signalConflicts, withEdits, isEdited, teachFrom, REFPOS_AXES, fitRefPos, windowEnvelope, windowSurface });
 })(typeof window !== 'undefined' ? window : globalThis);

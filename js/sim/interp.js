@@ -1,4 +1,4 @@
-/* GENERATED from SimBot ad1fe9f by tools/sync-simbot.js — edit in SimBot.
+/* GENERATED from SimBot 94d4e57 by tools/sync-simbot.js — edit in SimBot.
  * Source: SimBot src/interp.js.
  * Never edit this file: change SimBot's src/, run its tests, then re-run the tool. */
 (function (global) {
@@ -35,11 +35,21 @@ const DEG_ = Math.PI / 180;
 // stops and asks. Caught in runTP; never escapes this module.
 const NEED_INPUT = Symbol('need-input');
 
-// Inputs worth stopping for. Flags and outputs are written by the programs
-// themselves, so an unset one really is off. A numeric register is different:
-// it is the cell's memory, not the program's -- a guard like IF R[50]>2 on a
-// register the backup never gave a value is a guess, the same as an input,
-// and deserves the same question rather than a silent zero.
+// Inputs worth stopping for. A flag is the program's own scratch bit, so an
+// unset one really is off. A numeric register is different: it is the cell's
+// memory, not the program's -- a guard like IF R[50]>2 on a register the
+// backup never gave a value is a guess, the same as an input, and deserves
+// the same question rather than a silent zero.
+//
+// A DO is in the same position as a register, and for the same reason: the
+// one being read is usually not this program's output at all. Reference
+// position signals (DO[33] "At Home"), interlocks another task drives, a
+// gripper's own feedback -- a program that tests one and has never written it
+// is reading the cell, and calling that OFF decides its branch on nothing.
+// Ones a reference position does drive never get here: doSignal answers them
+// from the joints before the read reaches this table. See `num`, which asks
+// only for a DO read through DO[] -- UO and RO share this table without
+// sharing its numbering, so a question about them would name the wrong wire.
 const ASKABLE = new Set(['DI', 'GI', 'R']);
 
 // ------------------------------------------------------------- tokeniser
@@ -351,7 +361,7 @@ class Env {
     this.uframe = 0;
     this.offsetPr = null;
     this.toolOffsetPr = null;
-    this.readUnknown = { DI: new Set(), F: new Set(), R: new Set(), GI: new Set() };
+    this.readUnknown = { DI: new Set(), DO: new Set(), F: new Set(), R: new Set(), GI: new Set() };
     this.touched = { R: new Set(), PR: new Set(), DO: new Set(), DI: new Set(), F: new Set(), GI: new Set() };
     // Set to an array by the current instruction while tracing.
     this.pending = null;
@@ -368,7 +378,9 @@ class Env {
     this.usedPr = new Set();
   }
 
-  num(map, kind, n) {
+  // `ask` overrides the ASKABLE table for one read: DO[] passes true and
+  // UO[]/RO[] pass false, because all three land in this same map.
+  num(map, kind, n, ask) {
     // Mark it touched either way. An input read without a value is the most
     // interesting one there is: it decided a branch on a guess.
     this.touched[kind]?.add(n);
@@ -380,7 +392,9 @@ class Env {
       // because R[1]=R[1]+1 seeding a counter from nothing is normal TP and
       // an interrogation at every such line would teach you to turn asking
       // off.
-      const askable = ASKABLE.has(kind) && (kind !== 'R' || this.askContext);
+      const askable = ask === undefined
+        ? ASKABLE.has(kind) && (kind !== 'R' || this.askContext)
+        : ask;
       if (this.stopOnUnknownInput && askable) {
         this.needInput = {
           kind, index: n,
@@ -545,8 +559,8 @@ function evalNode(node, env, frame) {
             const v = env.doSignal(n, env.getJoints ? env.getJoints() : null);
             if (v !== undefined) { env.touched.DO.add(n); return v ? 1 : 0; }
           }
-          return env.num(env.DO, 'DO', n);
-        case 'UO': case 'RO': return env.num(env.DO, 'DO', n);
+          return env.num(env.DO, 'DO', n, true);
+        case 'UO': case 'RO': return env.num(env.DO, 'DO', n, false);
         case 'F': return env.num(env.F, 'F', n);
         case 'GI': return env.num(env.GI, 'GI', n);
         case 'GO': return env.GO.get(n) ?? 0;
@@ -633,11 +647,32 @@ function collectInputs(programs, entry) {
   const byName = new Map();
   for (const [name, p] of programs) byName.set(normaliseName(name), p);
 
-  const REF = /\b(DI|GI|UI|RI)\s*\[\s*(\d+)\s*(?::\s*([^\]]*))?\]/g;
+  // DO is in here because a program that READS one is reading the cell: a
+  // reference position's signal, an interlock another task drives, a gripper
+  // confirming itself. The ones this run sets are dropped below -- a DO the
+  // program writes is its own output, and no starting value for it survives
+  // the line that writes it.
+  const REF = /\b(DI|GI|UI|RI|DO|RO|UO)\s*\[\s*(\d+)\s*(?::\s*([^\]]*))?\]/g;
   const found = new Map();
   const missingPrograms = new Set();
   const seen = new Set();
+  const writtenDo = new Set();
   const queue = [normaliseName(entry)];
+
+  // The target of DO[n]=..., including the one an IF carries after its comma.
+  // Taken off the parse rather than off the text, because IF DO[5]=ON,JMP is
+  // a comparison and IF DO[5],DO[7]=ON writes only the second of its two.
+  const writesDo = (body, ins) => {
+    let text = null;
+    if (ins.k === 'assign') text = body;
+    else if (ins.k === 'ifAct' && ins.act && ins.act.k === 'assign') {
+      const m = /^IF\s+(.*?)\s*,\s*(.+)$/i.exec(body);
+      text = m ? m[2] : null;
+    }
+    if (!text) return null;
+    const m = /^\s*(?:DO|RO|UO)\s*\[\s*(\d+)/i.exec(text);
+    return m ? Number(m[1]) : null;
+  };
 
   while (queue.length) {
     const name = queue.shift();
@@ -655,12 +690,17 @@ function collectInputs(programs, entry) {
       // A remark can mention a signal without reading it.
       if (!body || body.startsWith('!')) return;
 
+      const wrote = writesDo(body, ins);
+      if (wrote !== null) writtenDo.add(wrote);
+
       REF.lastIndex = 0;
       let m;
       while ((m = REF.exec(body)) !== null) {
-        // UI and RI are evaluated against the same table as DI, so they are
-        // listed the way they will be asked for.
-        const kind = (m[1] === 'GI') ? 'GI' : 'DI';
+        // UI and RI are evaluated against the same table as DI, and RO and UO
+        // against the same one as DO, so they are listed the way they will be
+        // asked for.
+        const kind = m[1] === 'GI' ? 'GI'
+          : (m[1] === 'DO' || m[1] === 'RO' || m[1] === 'UO') ? 'DO' : 'DI';
         const index = Number(m[2]);
         const key = `${kind}:${index}`;
         if (!found.has(key)) found.set(key, { kind, index, label: '', uses: [] });
@@ -671,8 +711,11 @@ function collectInputs(programs, entry) {
     });
   }
 
+  for (const n of writtenDo) found.delete(`DO:${n}`);
+
+  const ORDER = { DI: 0, GI: 1, DO: 2 };
   const inputs = [...found.values()].sort((a, b) =>
-    a.kind === b.kind ? a.index - b.index : (a.kind < b.kind ? -1 : 1));
+    a.kind === b.kind ? a.index - b.index : ORDER[a.kind] - ORDER[b.kind]);
   return { inputs, missingPrograms: [...missingPrograms], programsScanned: seen.size };
 }
 

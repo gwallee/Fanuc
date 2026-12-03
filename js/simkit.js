@@ -641,11 +641,11 @@
     if (o.zone && o.zone.points) {
       // where the tool point can be while the output is ON: the sampled cloud and its box
       o.zone.points.forEach(function (p) { g.dots.push({ p: p, color: 'ref', r: 1.3 }); });
-      var a = o.zone.min, b = o.zone.max, c = [0, 1, 2, 3, 4, 5, 6, 7].map(function (k) { return [k & 1 ? b[0] : a[0], k & 2 ? b[1] : a[1], k & 4 ? b[2] : a[2]]; });
-      [[0, 1], [2, 3], [4, 5], [6, 7], [0, 2], [1, 3], [4, 6], [5, 7], [0, 4], [1, 5], [2, 6], [3, 7]].forEach(function (e) { g.lines.push({ pts: [c[e[0]], c[e[1]]], color: 'muted', w: 1 }); });
+      var a = o.zone.min, b = o.zone.max;
+      (o.zone.surface || []).forEach(function (line) { g.lines.push({ pts: line, color: 'muted', w: 1 }); });
       // close in on it: a zone a few centimetres across is a dot at the scale of the whole arm
       g.fit = { center: [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2], radius: Math.max(150, Math.max.apply(null, o.zone.size) * 1.6) };
-      g.note = 'tool point zone: ' + o.zone.size.map(function (v) { return v.toFixed(0); }).join(' \u00d7 ') + ' mm (' + (o.zone.tool ? 'UT' + o.zone.tool : 'faceplate') + ', world)';
+      g.note = 'tool point zone spans ' + o.zone.size.map(function (v) { return v.toFixed(0); }).join(' \u00d7 ') + ' mm (' + (o.zone.tool ? 'UT' + o.zone.tool : 'faceplate') + ', world)';
     }
     if (v.at) g.triads.push(triadOf(lib, v.at.tcp, r * 0.07, o.label || 'point', false));
     if (v.status === 'unreach') g.note = 'no arm configuration reaches this point';
@@ -994,8 +994,11 @@
     if (!lib || !st.key || !rp || !lib.windowEnvelope) return null;
     var rec = toolNum ? frameRec(sim && sim.frames && sim.frames.utool, toolNum) : null;
     var tool = rec ? lib.wprToPose(rec) : null;
-    var e = lib.windowEnvelope(rp, function (j) { return lib.fk(j, tool); }, null, { limits: lib.LIMITS, maxSamples: 1500 });
-    return { points: e.worldPoints, min: e.min, max: e.max, size: e.size, farthest: e.farthest, samples: e.samples, tool: toolNum || 0 };
+    var fkf = function (j) { return lib.fk(j, tool); };
+    var e = lib.windowEnvelope(rp, fkf, null, { limits: lib.LIMITS, maxSamples: 1500 });
+    // the zone is a curved solid: its own surface is drawn, the bounding box (min/max) is only its size
+    var surface = lib.windowSurface(rp, fkf, { limits: lib.LIMITS }).polylines;
+    return { surface: surface, points: e.worldPoints, min: e.min, max: e.max, size: e.size, farthest: e.farthest, samples: e.samples, tool: toolNum || 0 };
   }
 
   /* An unused slot until someone edits it: then it is a position like any other. */

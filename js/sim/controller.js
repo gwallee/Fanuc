@@ -1,4 +1,4 @@
-/* GENERATED from SimBot ad1fe9f by tools/sync-simbot.js — edit in SimBot.
+/* GENERATED from SimBot 94d4e57 by tools/sync-simbot.js — edit in SimBot.
  * Source: SimBot src/controller.js (in part: NUM, parseFrameDg, parseCurpos, parseSymotn).
  * Never edit this file: change SimBot's src/, run its tests, then re-run the tool. */
 (function (global) {
