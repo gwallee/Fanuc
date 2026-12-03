@@ -1,4 +1,4 @@
-/* GENERATED from SimBot 94d4e57 by tools/sync-simbot.js — edit in SimBot.
+/* GENERATED from SimBot 6ab8b6f by tools/sync-simbot.js — edit in SimBot.
  * Source: SimBot src/interp.js.
  * Never edit this file: change SimBot's src/, run its tests, then re-run the tool. */
 (function (global) {
@@ -652,7 +652,10 @@ function collectInputs(programs, entry) {
   // confirming itself. The ones this run sets are dropped below -- a DO the
   // program writes is its own output, and no starting value for it survives
   // the line that writes it.
-  const REF = /\b(DI|GI|UI|RI|DO|RO|UO)\s*\[\s*(\d+)\s*(?::\s*([^\]]*))?\]/g;
+  // F is here too: a flag a program branches on starts OFF unless it is set, and a run that
+  // jumps away on F[1] never reaches the moves behind it. A flag the program writes is still
+  // offered (unlike a DO): the value it starts with is what the lines before that write see.
+  const REF = /\b(DI|GI|UI|RI|DO|RO|UO|F)\s*\[\s*(\d+)\s*(?::\s*([^\]]*))?\]/g;
   const found = new Map();
   const missingPrograms = new Set();
   const seen = new Set();
@@ -699,7 +702,7 @@ function collectInputs(programs, entry) {
         // UI and RI are evaluated against the same table as DI, and RO and UO
         // against the same one as DO, so they are listed the way they will be
         // asked for.
-        const kind = m[1] === 'GI' ? 'GI'
+        const kind = m[1] === 'GI' ? 'GI' : m[1] === 'F' ? 'F'
           : (m[1] === 'DO' || m[1] === 'RO' || m[1] === 'UO') ? 'DO' : 'DI';
         const index = Number(m[2]);
         const key = `${kind}:${index}`;
@@ -713,7 +716,7 @@ function collectInputs(programs, entry) {
 
   for (const n of writtenDo) found.delete(`DO:${n}`);
 
-  const ORDER = { DI: 0, GI: 1, DO: 2 };
+  const ORDER = { DI: 0, GI: 1, F: 2, DO: 3 };
   const inputs = [...found.values()].sort((a, b) =>
     a.kind === b.kind ? a.index - b.index : ORDER[a.kind] - ORDER[b.kind]);
   return { inputs, missingPrograms: [...missingPrograms], programsScanned: seen.size };

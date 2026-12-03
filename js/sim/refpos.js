@@ -1,4 +1,4 @@
-/* GENERATED from SimBot 94d4e57 by tools/sync-simbot.js — edit in SimBot.
+/* GENERATED from SimBot 6ab8b6f by tools/sync-simbot.js — edit in SimBot.
  * Source: SimBot src/refpos.js.
  * Never edit this file: change SimBot's src/, run its tests, then re-run the tool. */
 (function (global) {
