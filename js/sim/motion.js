@@ -1,4 +1,4 @@
-/* GENERATED from SimBot 6ab8b6f by tools/sync-simbot.js — edit in SimBot.
+/* GENERATED from SimBot b2a76a1 by tools/sync-simbot.js — edit in SimBot.
  * Source: SimBot src/motion.js.
  * Never edit this file: change SimBot's src/, run its tests, then re-run the tool. */
 (function (global) {
@@ -176,7 +176,15 @@ function targetPose(rec, utoolNum, uframeNum, frames, offset, toolOffset) {
 // Reference positions put a DO ON while every checked axis is inside its
 // window, whatever the program last wrote there. Returns (n, joints) -> true /
 // false for a DO that is one of their outputs, undefined for any other.
-function refSignalReader(list) {
+// `forced` names the signals the caller has set a value for by hand. Those
+// are handed back as undefined so the read falls through to the ordinary DO
+// table and finds that value. It is a deliberate lie about the cell -- the
+// controller would compute the signal from the joints no matter what any
+// program wrote -- and the caller is expected to say so on screen. It is
+// there because the window in the backup is not always the window on the
+// robot, and because testing the far side of IF (DO[33:At Home]) should not
+// require standing the arm at Home first.
+function refSignalReader(list, forced) {
   const bySignal = new Map();
   for (const rp of list || []) {
     if (!rp || !rp.signal || !rp.enabled) continue;
@@ -184,7 +192,9 @@ function refSignalReader(list) {
     bySignal.get(rp.signal).push(rp);
   }
   if (!bySignal.size) return null;
+  const held = forced instanceof Set ? forced : new Set(forced || []);
   return (n, joints) => {
+    if (held.has(n)) return undefined;
     const rps = bySignal.get(n);
     if (!rps || !joints) return undefined;
     return rps.some((rp) => evalRefPos(rp, joints).at);
@@ -375,7 +385,7 @@ function planProgram(program, baseFrames, startJoints, registers = {}, opts = {}
     askTimeouts: !!opts.askTimeouts,
     stopAtPause: !!opts.stopAtPause,
     faultLabels: opts.faultLabels || null,
-    doSignal: refSignalReader(opts.refPositions),
+    doSignal: refSignalReader(opts.refPositions, opts.forcedDo),
   });
 
   // Round the CNT corners, if asked. After the whole path exists, because a

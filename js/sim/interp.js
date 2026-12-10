@@ -1,4 +1,4 @@
-/* GENERATED from SimBot 6ab8b6f by tools/sync-simbot.js — edit in SimBot.
+/* GENERATED from SimBot b2a76a1 by tools/sync-simbot.js — edit in SimBot.
  * Source: SimBot src/interp.js.
  * Never edit this file: change SimBot's src/, run its tests, then re-run the tool. */
 (function (global) {
@@ -50,7 +50,15 @@ const NEED_INPUT = Symbol('need-input');
 // from the joints before the read reaches this table. See `num`, which asks
 // only for a DO read through DO[] -- UO and RO share this table without
 // sharing its numbering, so a question about them would name the wrong wire.
-const ASKABLE = new Set(['DI', 'GI', 'R']);
+//
+// A flag is the same argument once more. F[] is global to the controller, not
+// local to a program, and background logic is where a cell keeps its
+// interlocks -- F[181] through F[192] standing for "zone clear", maintained
+// by a BG logic program nothing here runs. A flag a program sets before it
+// reads never arrives here, because by then it has a value; one it reads
+// first belongs to something else, and guessing OFF for it is the same silent
+// wrong answer as for a DO.
+const ASKABLE = new Set(['DI', 'GI', 'R', 'F']);
 
 // ------------------------------------------------------------- tokeniser
 
