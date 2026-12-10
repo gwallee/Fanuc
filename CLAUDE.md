@@ -122,7 +122,8 @@ TP; keep UI text terse, prefer code over prose, colors over bold.
   comments (`DI[1:ON :Auto Mode]`, `GI[2:65456:Name]`), two-column FLG rows
   in IOSTATE.DG, logs with .LS extensions (only /PROG files are programs).
 - Program names prefixed `A_`/`_` are the shop's own; everything else is
-  controller furniture (sidebar hides it by default).
+  controller furniture (sidebar hides it by default, and with it a missing
+  callee only furniture calls: SV_ADJST → ACSET, `furnitureOnly` in linter.js).
 - Sidebar/library is per-robot (`setLibrary`); slow importers capture
   `libGen` and drop results after a switch. A robot you only have a backup
   of gets `backup:<name>` — the name IS the id, so rename moves the stored

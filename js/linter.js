@@ -9,6 +9,10 @@
  *   handshake-without-motion rule.
  *   { handSet: { registers: [n], labelPatterns: ['OVERRIDE', ...] } } —
  *   registers the HMI or a person writes; register-never-written skips them.
+ *   { isOwn: function (name) } — true for the shop's own programs. A missing
+ *   callee that only the controller's own programs call (SV_ADJST → ACSET,
+ *   GETDATA → GESNDDAT: FANUC macros wrapping KAREL, which has no .LS to
+ *   import) is marked furnitureOnly so the page can leave it out.
  */
 (function (global) {
   'use strict';
@@ -16,8 +20,11 @@
     try { global.FanucAnalyzer = require('./analyzer.js'); } catch (e) { /* standalone use without the analyzer */ }
   }
 
+  var PANEL_IO = { UI: true, UO: true, SI: true, SO: true };   // labeled-never-used-io leaves these out
+
   function lint(programs, graph, xref, extern, opts) {
     var passThrough = (opts && opts.passThroughCalls) || {};
+    var isOwn = (opts && typeof opts.isOwn === 'function') ? opts.isOwn : null;
     var findings = [];
     var names = Object.keys(programs).sort();
 
@@ -112,12 +119,14 @@
           if (c.target === target) refs.push({ prog: name, line: c.line });
         });
       });
-      findings.push({
+      var finding = {
         severity: 'warn',
         rule: 'call-missing-program',
         message: 'CALL ' + target + ' — program is not in the library. Import its .LS, or the call faults (INTP-311) if it is missing on the robot too.',
         refs: refs
-      });
+      };
+      if (isOwn && refs.length && !refs.some(function (r) { return isOwn(r.prog); })) finding.furnitureOnly = true;
+      findings.push(finding);
     });
 
     // --- unlabeled registers / position registers / I/O in active lines ---
@@ -184,6 +193,10 @@
       });
       (extern.io || []).forEach(function (p) {
         var key = p.type + '[' + p.index + ']';
+        // UOP and operator-panel signals come labeled from the factory
+        // (UI[1] *IMSTP, SO[1] Remote LED) and are worked by the PLC and the
+        // panel, not by programs: unused there is the normal case
+        if (PANEL_IO[p.type]) return;
         if (!p.comment || xref.io[key]) return;
         findings.push({
           severity: 'info',

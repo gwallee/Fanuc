@@ -158,6 +158,27 @@ check(!byRule('unlabeled-register').some(f => f.message.startsWith('R[60]')),
   'commented-out !R[60] is NOT reported (comment lines ignored)');
 check(byRule('unlabeled-io').some(f => f.message.startsWith('DO[999]')), 'warn: DO[999] used without an I/O comment');
 check(byRule('call-missing-program').some(f => f.message.includes('NOWHERE')), 'warn: CALL NOWHERE not in library');
+// A missing callee only the controller's own programs call is marked, so the
+// page can leave it out: SV_ADJST (a FANUC macro in testdata) calls ACSET,
+// KAREL with no .LS to import. One own caller and the mark is gone.
+{
+  const own = n => /^(?:A_|_)/i.test(n);
+  const svSrc = fs.readFileSync(path.join(__dirname, '..', 'testdata', 'sv_adjst.ls'), 'latin1');
+  const mk = src => { const p = P.parseLS(src, 'X.LS'); return { parsed: p, analysis: A.analyzeProgram(p), source: src }; };
+  const lintOf = lib => L.lint(lib, A.buildCallGraph(lib), A.buildGlobalXref(lib), null, { isOwn: own })
+    .filter(f => f.rule === 'call-missing-program');
+  const furn = { SV_ADJST: mk(svSrc), BAD: lib2.BAD };
+  const f1 = lintOf(furn);
+  check(f1.length === 2 && f1.every(f => f.furnitureOnly === true), 'missing callees of controller programs only (ACSET, NOWHERE) are marked furnitureOnly');
+  const mixed = Object.assign({}, furn, {
+    _MINE: mk('/PROG _MINE\n/MN\n   1:  CALL ACSET(1,2) ;\n   2:  CALL _GONE ;\n/END\n')
+  });
+  const f2 = lintOf(mixed);
+  const acset = f2.find(f => f.message.includes('ACSET')), gone = f2.find(f => f.message.includes('_GONE'));
+  check(acset && !acset.furnitureOnly && acset.refs.length === 2, 'an own program calling ACSET too keeps the warning, with both callers');
+  check(gone && !gone.furnitureOnly, 'a missing callee of an own program is never marked');
+  check(!byRule('call-missing-program').some(f => 'furnitureOnly' in f), 'without opts.isOwn nothing is marked');
+}
 check(byRule('unreachable-code').some(f => f.refs.some(r => r.prog === 'BAD' && r.line === 5)),
   'warn: line 5 unreachable after unconditional JMP');
 const cleanFindings = L.lint(programs, A.buildCallGraph(programs), A.buildGlobalXref(programs));
@@ -463,6 +484,19 @@ check(!externFindings.some(f => f.rule === 'labeled-never-used-register' && f.me
 check(!externFindings.some(f => f.message.includes('R[78]')), 'unlabeled R[78] not flagged');
 check(externFindings.some(f => f.rule === 'labeled-never-used-io' && f.message.includes('DI[555]')),
   'DI[555] "spare input" flagged: labeled but never used');
+// UI/UO/SI/SO carry factory labels and belong to the PLC and the operator
+// panel: never "labeled but unused", while DI/DO/GI/GO/F beside them still are.
+{
+  const panel = {
+    source: 'test', registers: [],
+    io: [{ type: 'UI', index: 1, comment: '*IMSTP' }, { type: 'UO', index: 1, comment: 'Cmd enabled' },
+      { type: 'SI', index: 2, comment: 'Fault reset' }, { type: 'SO', index: 1, comment: 'Remote LED' },
+      { type: 'GO', index: 9, comment: 'spare group' }, { type: 'F', index: 9, comment: 'spare flag' }]
+  };
+  const pf = L.lint(programs, A.buildCallGraph(programs), A.buildGlobalXref(programs), panel)
+    .filter(f => f.rule === 'labeled-never-used-io').map(f => f.message.split(' ')[0]).sort().join(',');
+  check(pf === 'F[9],GO[9]', 'labeled UI/UO/SI/SO are not reported as never used; GO/F still are (got ' + pf + ')');
+}
 
 console.log('\n-- flow ignore + handshake pass-through --');
 const ignored = { GRIPPER: true };

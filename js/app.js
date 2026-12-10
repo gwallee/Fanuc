@@ -344,6 +344,7 @@
     var hs = state.dacStandard && state.dacStandard.handSet;
     return {
       passThroughCalls: state.flowIgnore,
+      isOwn: isOwnProgram,
       handSet: hs ? { registers: hs.registers || [], labelPatterns: (hs.registerLabels || []).map(function (s) { return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }) } : null
     };
   }
@@ -7851,8 +7852,14 @@
     'labeled-never-used-io': 'Labeled I/O never used'
   };
 
+  /* A missing callee that only the controller's own programs call
+   * (SV_ADJST → ACSET: a FANUC macro wrapping KAREL, which never has an .LS)
+   * follows the sidebar: while "Show all" is off those callers are not
+   * listed, and neither is the finding. */
+  function furnitureHidden(f) { return !!f.furnitureOnly && !state.showAllProgs; }
+
   function visibleFindings() {
-    return state.findings.filter(function (f) { return !state.hiddenRules[f.rule]; });
+    return state.findings.filter(function (f) { return !state.hiddenRules[f.rule] && !furnitureHidden(f); });
   }
 
   /* The problems one program is answerable for: what the "N issues" badge
@@ -7992,12 +7999,33 @@
       pane.appendChild(hr);
     }
 
+    // missing callees left out because only hidden controller programs call them
+    var furn = dac ? [] : state.findings.filter(function (f) {
+      return furnitureHidden(f) && !state.hiddenRules[f.rule] &&
+        (!only || f.refs.some(function (r) { return r.prog === only; }));
+    });
+    if (furn.length) {
+      var callers = {};
+      furn.forEach(function (f) { f.refs.forEach(function (r) { callers[r.prog] = true; }); });
+      var cn = Object.keys(callers).sort();
+      pane.appendChild(h('p', { class: 'muted' }, [
+        document.createTextNode('Not listed: ' + furn.length + ' missing call' + (furn.length > 1 ? 's' : '') +
+          ' made only by controller programs (' + cn.slice(0, 4).join(', ') + (cn.length > 4 ? ', +' + (cn.length - 4) : '') + ') '),
+        h('span', {
+          class: 'chip read', text: 'Show all programs',
+          title: 'Same switch as “Show all” in the library: lists the programs not prefixed A_ or _, and their missing calls',
+          onclick: function () { state.showAllProgs = true; savePrefs(); render(); }
+        })
+      ]));
+    }
+
     if (!visible.length) {
       pane.appendChild(h('p', {
         text: only ? 'Nothing flagged in ' + only + '.'
           : hidden.length ? 'Nothing to show — every remaining check is clean.'
           : dac ? 'No DAC findings' + (state.dacPrefix ? ' under ' + state.dacPrefix : '') + ' — the library follows the template as dac-standard.json describes it.'
-          : 'No issues found. Jumps all land on defined labels, every register and I/O point used has a label, and all called programs are present.'
+          : 'No issues found. Jumps all land on defined labels, every register and I/O point used has a label, and ' +
+            (furn.length ? 'every program your own programs call is present.' : 'all called programs are present.')
       }));
       return;
     }
@@ -11585,7 +11613,7 @@
     document.getElementById('lib-showall').addEventListener('change', function () {
       state.showAllProgs = this.checked;
       savePrefs();
-      renderSidebar();
+      render();   // the Checks tab and the problem count follow this switch too
     });
     document.getElementById('btn-new').addEventListener('click', function () {
       setNav(false);
