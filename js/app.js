@@ -8375,20 +8375,27 @@
       hints.innerHTML = '';
       var u = run && run.unset;
       if (!u) return;
-      var chips = [];
-      ['DI', 'F', 'GI', 'R'].forEach(function (k) { (u[k] || []).forEach(function (n) { chips.push(k + '[' + n + ']'); }); });
-      if (!chips.length) return;
-      hints.appendChild(h('span', { class: 'muted', text: 'read with no value (taken as ' + (u.R && u.R.length && !(u.DI.length + u.F.length + u.GI.length) ? '0' : 'OFF / 0') + '):' }));
-      chips.slice(0, 14).forEach(function (c) {
-        hints.appendChild(h('button', {
-          class: 'btn subtle chip', type: 'button', text: c, title: 'Add ' + c + '=' + (c.charAt(0) === 'R' || c.slice(0, 2) === 'GI' ? '1' : 'ON') + ' to the run',
-          onclick: function () {
-            sigIn.value = (sigIn.value.trim() + ' ' + c + '=' + (c.charAt(0) === 'R' || c.slice(0, 2) === 'GI' ? '1' : 'ON')).trim();
-            commitSignals();
-          }
-        }));
-      });
-      if (chips.length > 14) hints.appendChild(h('span', { class: 'muted', text: '+' + (chips.length - 14) }));
+      var chips = [], seen = {};
+      ['DI', 'F', 'GI', 'R'].forEach(function (k) { (u[k] || []).forEach(function (n) { chips.push({ kind: k, index: n }); seen[k + n] = true; }); });
+      // everything else the program might read, on a branch this run did not take
+      var more = (run.inputs || []).filter(function (i) { return !seen[i.kind + i.index]; });
+      if (!chips.length && !more.length) return;
+      var one = function (i) {
+        var c = i.kind + '[' + i.index + ']', v = i.kind === 'R' || i.kind === 'GI' ? '1' : 'ON';
+        var where = i.uses && i.uses.length ? ' (' + (String(i.uses[0].prog).toUpperCase() === String(run.entryName).toUpperCase() ? '' : i.uses[0].prog + ' ') + 'line ' + i.uses[0].line + ')' : '';
+        return h('button', {
+          class: 'btn subtle chip', type: 'button', text: c, title: (i.label ? i.label + ' — ' : '') + 'add ' + c + '=' + v + ' to the run' + where,
+          onclick: function () { sigIn.value = (sigIn.value.trim() + ' ' + c + '=' + v).trim(); commitSignals(); }
+        });
+      };
+      var row = function (label, list) {
+        var r = h('div', { class: 'path-hintrow' }, [h('span', { class: 'muted', text: label })]);
+        list.slice(0, 14).forEach(function (i) { r.appendChild(one(i)); });
+        if (list.length > 14) r.appendChild(h('span', { class: 'muted', text: '+' + (list.length - 14) }));
+        hints.appendChild(r);
+      };
+      if (chips.length) row('read with no value (taken as ' + (u.R && u.R.length && !(u.DI.length + u.F.length + u.GI.length) ? '0' : 'OFF / 0') + '):', chips);
+      if (more.length) row(chips.length ? 'may also read:' : 'may read:', more);
     }
 
     function update() {
@@ -8407,13 +8414,35 @@
       summary.appendChild(h('span', { text: n + ' move' + (n === 1 ? '' : 's') + (n ? ' · ' + run.duration.toFixed(1) + ' s' : '') }));
       summary.appendChild(h('span', { class: 'muted', text: ' · starts at ' + run.start.from + ' · ' + run.model }));
       if (run.draft) summary.appendChild(h('span', { class: 'badge', text: 'unsaved text', title: 'The run is of what is in the editor, not the saved program' }));
-      var notes = run.notes.concat(run.bad.length ? ['Not understood in "Run with": ' + run.bad.join(' ')] : [], run.warnings);
+      sigIn.classList.toggle('bad', run.bad.length > 0);
+      var notes = run.notes.concat(run.bad.length ? ['Not understood in "Run with": ' + run.bad.join('  ') + ' \u2014 write DI[17]=ON  F[1]=OFF  R[30]=2'] : [], run.warnings);
       if (notes.length) {
         warns.appendChild(h('summary', { text: notes.length + ' note' + (notes.length === 1 ? '' : 's') }));
         notes.slice(0, 40).forEach(function (w) { warns.appendChild(h('div', { class: 'path-warn', text: w })); });
       }
       if (!n) {
-        readout.appendChild(h('span', { class: 'muted', text: 'The run made no moves (' + run.steps + ' steps). It branched on cell state — set what it read below, or on the robot it would go the other way.' }));
+        var left = run.left;
+        readout.appendChild(h('span', { class: 'muted', text: 'The run made no moves (' + run.steps + ' step' + (run.steps === 1 ? '' : 's') + ')' + (left ? ': ' : '.') }));
+        if (left) {
+          // where it went off; the line is a link into the listing when it is this program's
+          var mine = String(left.prog).toUpperCase() === String(run.entryName).toUpperCase();
+          var at = (mine ? '' : left.prog + ' ') + 'line ' + left.line;
+          readout.appendChild(mine
+            ? h('a', { href: '#', class: 'path-left', text: at, title: 'Show the line', onclick: function (e) { e.preventDefault(); hooks.reveal(left.line, { scroll: true }); } })
+            : h('span', { text: at }));
+          readout.appendChild(h('span', { class: 'muted', text: ' jumped to LBL[' + left.label + ']' }));
+          if (left.after) {
+            // a bare JMP: the IF right before it is what decided
+            readout.appendChild(h('span', { class: 'muted', text: ' after line ' + left.after.line + ' did not:  ' }));
+            readout.appendChild(h('span', { class: 'path-move', text: left.after.text }));
+          } else if (!/^JMP\b/i.test(left.text)) {
+            readout.appendChild(h('span', { class: 'muted', text: '  ' }));
+            readout.appendChild(h('span', { class: 'path-move', text: left.text }));
+          }
+          readout.appendChild(h('span', { class: 'muted', text: ' — set what it read below, or on the robot it would go the other way.' }));
+        } else if (run.unset && (run.unset.DI.length + run.unset.F.length + run.unset.GI.length + run.unset.R.length)) {
+          readout.appendChild(h('span', { class: 'muted', text: ' It branched on cell state — set what it read below, or on the robot it would go the other way.' }));
+        }
         paintHints();
         view.__rv && view.__rv.redraw();
         reveal(false);

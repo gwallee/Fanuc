@@ -564,7 +564,11 @@ edited with no version bump, every write route refused, a deleted file counts).
   branch). Unread inputs are OFF / registers 0, and the panel lists what the run read with no value as chips
   that add `DI[17]=ON` to "Run with" (free text: `DI[17]=ON DO[201]=ON F[1]=0 GI[2]=5 R[30]=2`, per program,
   stored in the library's sim store as `runSig`; an R[] here replaces the robot's value for the run only).
-  A cell program such as `_PK_CONV` makes 0 moves until its inputs are set; the panel says so.
+  A cell program such as `_PK_CONV` makes 0 moves until its inputs are set; the panel says so, names the
+  line that jumped away (the last taken JMP in the run's trace, `run.left`; a link into the listing) and offers
+  every other input the program or its callees might read (`collectInputs`, static, `run.inputs`, pendant
+  live state stripped from the names) so the whole form is there at once rather than one chip per run.
+  "Run with" is typed by hand, so `parseSignals` takes braces, a bare index, spaces around `=`, `:`.
 - Both directions: scrubbing marks the move's line (editor: `ln-path` in the colour overlay, so no text moves
   and the caret is untouched; viewer: `.cline.path-cur`); a caret/click on a line moves the scrubber to that
   line's move (first run at or after the current one; a line that does not move belongs to the move before it).

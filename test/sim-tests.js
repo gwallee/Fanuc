@@ -410,9 +410,29 @@ console.log('\n-- program path --');
     'signals text: ON/1/OFF, a comment in the bracket, GI and R take numbers');
   check(ps.bad.length === 2 && ps.bad.indexOf('nonsense') >= 0 && ps.bad.indexOf('DI[1]=7') >= 0, 'signals text: junk and a DI of 7 are reported, not guessed at');
 
+  // typed by hand: braces, a bare index, spaces around the =, : or == for it, commas and ; between items
+  const loose = SimKit.parseSignals('F{1}=ON, F(2) = OFF; F3:1 DI[17 ]==TRUE  R[30] := -2.5  DI[18:Part Here]=ON');
+  check(loose.bad.length === 0 && loose.signals.F[1] === 1 && loose.signals.F[2] === 0 && loose.signals.F[3] === 1 && loose.signals.DI[17] === 1 && loose.signals.R[30] === -2.5 && loose.signals.DI[18] === 1,
+    'signals text: F{1}=ON, F3:1, spaces around =, a comment with a space in it all parse');
+  const half = SimKit.parseSignals('F[1]=MAYBE R[30]=2.5x F[1]= F[2]=ON');
+  check(half.bad.length === 3 && half.bad.indexOf('F[1]=MAYBE') >= 0 && half.bad.indexOf('R[30]=2.5x') >= 0 && half.bad.indexOf('F[1]=') >= 0 && half.signals.F[2] === 1 && half.signals.R[30] === undefined,
+    'signals text: a bad value, a trailing letter and a missing value are reported whole, the rest still applies');
+
   // a cell program branches on cell state: with none set it makes no moves, and says what it read
   const none = SimKit.runPath({ programs, entry: '_PK_CONV', draft: null, extern, sim });
   check(!none.error && none.moves === 0 && none.unset.DI.indexOf(17) >= 0, 'no inputs set: no moves, and DI[17] is listed as read with no value');
+  // where it went off, and everything it might read on the branches it did not take
+  check(none.left && none.left.prog === '_PK_CONV' && none.left.label === 999 && /JMP LBL\[999\]/.test(none.left.text) && none.left.line > 3,
+    'no inputs set: the run names the line that jumped to LBL[999]');
+  check(none.left.after && none.left.after.line === none.left.line - 1 && none.left.after.text === 'IF (F[30:Conv PKPL Set]),JMP LBL[200]',
+    'no inputs set: a bare JMP names the IF before it that did not jump');
+  const might = none.inputs.map((i) => i.kind + '[' + i.index + ']');
+  const f1 = none.inputs.find((i) => i.kind === 'F' && i.index === 1);
+  check(might.indexOf('F[30]') >= 0 && might.indexOf('DO[201]') >= 0 && f1 && f1.label === 'Part in Grip' && f1.uses[0].line === 3,
+    'no inputs set: F[30] and DO[201] from branches it never reached are offered, F[1] with its name and line, not the pendant\'s live state');
+  const withF1 = SimKit.runPath({ programs, entry: '_PK_CONV', draft: null, extern, sim, signals: SimKit.parseSignals('F[1]=ON').signals });
+  check(withF1.left && withF1.left.line === 3 && !withF1.left.after && !withF1.inputs.some((i) => i.kind === 'F' && i.index === 1),
+    'F[1]=ON: line 3 is the jump that left, and F[1] is no longer offered');
 
   const sg = SimKit.parseSignals('DI[17]=ON DI[71]=ON DO[201]=ON').signals;
   let t0 = process.hrtime.bigint();

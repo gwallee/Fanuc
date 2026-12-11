@@ -1980,7 +1980,11 @@ textarea.editor.call-link { cursor: pointer; }
 .path-move { color: var(--ink); }
 .path-sigrow { display: flex; align-items: center; gap: 6px; }
 .path-signals { flex: 1; min-width: 0; padding: 3px 6px; border: 1px solid var(--line); border-radius: 4px; background: var(--code-bg); color: var(--ink); font: 12px ui-monospace, Consolas, monospace; }
-.path-hints { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; font-size: 12px; }
+.path-signals.bad { border-color: var(--off); }
+.path-hints { display: flex; flex-direction: column; gap: 2px; font-size: 12px; }
+.path-hintrow { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.path-left { color: var(--accent); text-decoration: none; }
+.path-left:hover { text-decoration: underline; }
 .path-hints .btn { padding: 0 6px; font-size: 11px; }
 .path-warns summary { cursor: pointer; color: var(--muted); }
 .path-warn { padding: 1px 0; font-size: 12px; color: var(--muted); }

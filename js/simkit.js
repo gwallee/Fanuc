@@ -783,7 +783,7 @@
         // the controller drives these DOs from where the arm is, so a program
         // that waits on "At Home" reads the geometry (edits included)
         refPositions: refList(sim).filter(function (r) { return r.enabled && r.signal; }),
-        blend: true, stopAtPause: true,
+        blend: true, stopAtPause: true, trace: true,
         axisSpeeds: spec && spec.speeds ? spec.speeds : null,
         speedLim: spec && spec.speedLim ? spec.speedLim : null
       });
@@ -792,28 +792,72 @@
     }
     if (!(sim && sim.frames)) notes.unshift('No FRAME.DG: every frame is zero, so only moves in UF0/UT0 are placed correctly.');
     var env = plan.env, unread = function (s) { return s ? Array.from(s).sort(function (a, b) { return a - b; }) : []; };
+    // every input the program and its callees might read (a static scan, so
+    // it lists branches this run never took): the ones not set in "Run with",
+    // and not a DO the simulation drives itself from a reference position
+    var driven = {};
+    refList(sim).forEach(function (r) { if (r.enabled && r.signal) driven[r.signal] = true; });
+    var inputs = [];
+    try {
+      inputs = lib.collectInputs(progs, entry).inputs.filter(function (i) {
+        return !(sg[i.kind] && sg[i.kind][i.index] !== undefined) && !(i.kind === 'DO' && driven[i.index]);
+      }).map(function (i) { return { kind: i.kind, index: i.index, label: (i.label || '').replace(/^(?:ON|OFF|-?\d+)\s*:\s*/i, ''), uses: i.uses }; });
+    } catch (e) { inputs = []; }
     return {
       plan: plan, entry: entry, entryName: entryProg.name, model: st.key, start: start, notes: notes,
       warnings: plan.warnings, moves: plan.segments.length, duration: plan.duration,
       steps: plan.executed ? plan.executed.steps : 0,
+      inputs: inputs,
+      // the last IF ... JMP the run took: where it left when it made no moves
+      left: lastJump(plan.trace),
       // inputs the run read with no value: the ones worth setting by hand
       unset: env ? { DI: unread(env.readUnknown.DI), F: unread(env.readUnknown.F), GI: unread(env.readUnknown.GI), R: unread(env.readUnknown.R) } : null
     };
   }
 
+  /* The last jump a traced run took: {prog, line, label, text, after}. The trace has
+   * one entry per executed line, so a jump was taken when the entry after a
+   * (IF ...,) JMP LBL[n] is not the next line of the same program
+   * (a jump to a missing label ends the program instead; a fault-label jump
+   * is marked as skipped and never taken). A bare JMP says nothing by itself,
+   * so `after` is the IF ... JMP right before it that did not jump, if any. */
+  function lastJump(trace) {
+    var found = null;
+    if (!trace) return null;
+    // the line number, the trailing ; and the pendant's live state in comments (F[30:OFF:Set]) go
+    var text = function (e) { return e.raw.replace(/^\s*\d+\s*:\s*/, '').replace(/\s*;\s*$/, '').replace(/\[(\d+):(?:ON|OFF|-?\d+)\s*:/gi, '[$1:'); };
+    var isJump = function (e) { return (e.kind === 'ifAct' || e.kind === 'jmp') && !e.fault ? /JMP\s+LBL\s*\[\s*(\d+)/i.exec(e.raw) : null; };
+    for (var i = 0; i + 1 < trace.length; i++) {
+      var e = trace[i], n = trace[i + 1], m = isJump(e);
+      if (!m) continue;
+      if (n.prog !== e.prog || n.depth !== e.depth || n.line === e.line + 1) continue;
+      found = { prog: e.prog, line: e.line, label: +m[1], text: text(e), after: null };
+      var p = i > 0 ? trace[i - 1] : null;
+      if (e.kind === 'jmp' && p && p.kind === 'ifAct' && isJump(p) && p.prog === e.prog && p.depth === e.depth && p.line === e.line - 1) found.after = { line: p.line, text: text(p) };
+    }
+    return found;
+  }
+
   /* "DI[17]=ON  F[1]=1  R[30]=2" -> {DI:{17:1}, F:{1:1}, R:{30:2}, ...} and the
-   * words that did not parse. ON/OFF/TRUE/FALSE or a number; DO and DI and F take
-   * 0/1, GI and R any number. */
+   * words that did not parse. Typed by hand, so it is forgiving: ON/OFF/TRUE/
+   * FALSE or a number; DO, DI and F take 0/1, GI and R any number; the index
+   * in [ ], { } or ( ) or bare (F1=ON), a comment after it ([17:Part Here]),
+   * spaces around the =, and : or == for it. Items apart by space, comma or ;. */
+  var SIG_ITEM = /(^|[\s,;])(DI|DO|F|GI|R)\s*(?:[\[({]\s*(\d+)\s*(?::[^\])}]*)?[\])}]|(\d+))\s*(?:==|:=|=|:)\s*([-+]?\d*\.?\d+|ON|OFF|TRUE|FALSE)(?=$|[\s,;])/gi;
   function parseSignals(text) {
     var out = { DI: {}, DO: {}, F: {}, GI: {}, R: {} }, bad = [];
-    String(text || '').split(/[\s,;]+/).filter(Boolean).forEach(function (w) {
-      var m = /^(DI|DO|F|GI|R)\[(\d+)(?::[^\]]*)?\]=(-?[\d.]+|ON|OFF|TRUE|FALSE)$/i.exec(w);
-      if (!m) { bad.push(w); return; }
-      var k = m[1].toUpperCase(), v = m[3].toUpperCase();
+    var src = String(text || ''), rest = '', last = 0, m;
+    SIG_ITEM.lastIndex = 0;
+    while ((m = SIG_ITEM.exec(src))) {
+      rest += src.slice(last, m.index + m[1].length) + ' ';
+      last = m.index + m[0].length;
+      var k = m[2].toUpperCase(), v = m[5].toUpperCase(), w = m[0].slice(m[1].length);
       var num = v === 'ON' || v === 'TRUE' ? 1 : v === 'OFF' || v === 'FALSE' ? 0 : parseFloat(v);
-      if (!isFinite(num) || ((k === 'DI' || k === 'DO' || k === 'F') && num !== 0 && num !== 1)) { bad.push(w); return; }
-      out[k][+m[2]] = num;
-    });
+      if (!isFinite(num) || ((k === 'DI' || k === 'DO' || k === 'F') && num !== 0 && num !== 1)) { bad.push(w); continue; }
+      out[k][+(m[3] || m[4])] = num;
+    }
+    rest += src.slice(last);
+    rest.split(/[\s,;]+/).filter(Boolean).forEach(function (w) { bad.push(w); });
     return { signals: out, bad: bad };
   }
 
