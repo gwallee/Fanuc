@@ -1989,7 +1989,12 @@ textarea.editor.call-link { cursor: pointer; }
 .path-warns summary { cursor: pointer; color: var(--muted); }
 .path-warn { padding: 1px 0; font-size: 12px; color: var(--muted); }
 .cline.path-cur { background: var(--sel-bg); box-shadow: inset 3px 0 var(--accent); }
-.editor-hl .ln-path { background: var(--sel-bg); }
+.editor-hl .ln-path { background: var(--sel-bg); position: relative; }
+/* the pendant's @: the arm is at this line's taught point. In the viewer it
+ * joins the right-aligned line number; in the editor it sits in the overlay's
+ * left padding, so nothing in the coloured copy moves under the caret. */
+.cline.path-at .ln::before { content: '@'; color: var(--accent); }
+.editor-hl .ln-at::before { content: '@'; position: absolute; left: -1.4ch; color: var(--accent); }
 
 /* ---- reference positions ---- */
 .ref-table td.n { white-space: nowrap; }

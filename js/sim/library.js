@@ -1,4 +1,4 @@
-/* GENERATED from SimBot b2a76a1 by tools/sync-simbot.js — edit in SimBot.
+/* GENERATED from SimBot a35f43c by tools/sync-simbot.js — edit in SimBot.
  * Source: SimBot models/library.json (geometry, limits, speeds and joint trees; no meshes).
  * Never edit this file: change SimBot's src/, run its tests, then re-run the tool. */
 /* Robot descriptions from https://github.com/ros-industrial/fanuc at d8f42bd73584b255df87098395512538882caea1.

@@ -872,15 +872,25 @@
     return { signals: out, bad: bad };
   }
 
-  /* A position along the run: whole numbers are the start of that move, the
-   * fraction is how far through it. Returns null for a run with no moves. */
+  /* A position along the run, as the pendant counts: a whole number k is the
+   * arm at the end of move k (its taught point; 0 is the start pose), and a
+   * fraction between k-1 and k is that far through move k. `i` is the move's
+   * index, `f` how far through it, `at` true at a taught point, `start` at 0.
+   * Returns null for a run with no moves. */
   function pathPose(run, pos) {
     var lib = F(), segs = run && run.plan ? run.plan.segments : [];
     if (!lib || !segs.length) return null;
-    var i = Math.max(0, Math.min(segs.length - 1, Math.floor(pos)));
-    var f = pos >= segs.length ? 1 : Math.max(0, pos - i);
+    var p = Math.max(0, Math.min(segs.length, +pos || 0));
+    var i = Math.max(0, Math.ceil(p) - 1), f = p - i;
     var s = segs[i], at = lib.sampleAt(run.plan, s.t0 + f * s.duration);
-    return { i: i, f: f, seg: s, j: at ? at.j : s.samples[0].j };
+    return { i: i, f: f, seg: s, j: at ? at.j : s.samples[0].j, start: p === 0, at: f === 1 };
+  }
+
+  /* How many moves a traced run had made when trace entry t ran. */
+  function movesBefore(trace, t) {
+    var n = 0;
+    for (var k = 0; k < t; k++) if (trace[k].move !== null && trace[k].move !== undefined) n = trace[k].move + 1;
+    return n;
   }
 
   /* Indices of the moves that execute a program line (a loop runs it many times). */
@@ -891,24 +901,36 @@
     return out;
   }
 
-  /* The move a program line belongs to: the first time it runs at or after
-   * `from`, else its first run; a line that does not move belongs to the move
-   * before it (where the arm is while it executes), else the first one after. */
+  /* The scrubber position a program line stands for, so the arm is drawn
+   * where that line leaves it: a move line is the end of its move; a line
+   * that does not move is wherever the last move before it (in any program,
+   * CALLs included) ended, else the start. A line that runs more than once
+   * (a loop) gives its first run at or after position `from`, else its first.
+   * From the trace, which has one entry per executed line; past where the
+   * trace stops, the program's own line numbers decide. -1 for no moves. */
   function segmentForLine(run, prog, line, from) {
     var segs = run && run.plan ? run.plan.segments : [];
     if (!segs.length) return -1;
-    var hits = segmentsAtLine(run, prog, line);
-    if (hits.length) {
-      for (var k = 0; k < hits.length; k++) if (hits[k] >= (from || 0)) return hits[k];
-      return hits[0];
-    }
-    var want = String(prog).toUpperCase(), before = -1, after = -1;
-    segs.forEach(function (s, i) {
-      if (String(s.program).toUpperCase() !== want) return;
-      if (s.lineNo < line) before = i;
-      else if (after < 0) after = i;
+    var want = String(prog).toUpperCase(), at = [], tr = run.plan.trace || [];
+    tr.forEach(function (e, t) {
+      if (e.line !== line || String(e.prog).toUpperCase() !== want) return;
+      at.push(e.move !== null && e.move !== undefined ? e.move + 1 : movesBefore(tr, t));
     });
-    return before >= 0 ? before : after;
+    if (!at.length) {
+      // not traced: the moves of this line, else the move before it, else the first after
+      segmentsAtLine(run, prog, line).forEach(function (i) { at.push(i + 1); });
+      if (!at.length) {
+        var before = -1, after = -1;
+        segs.forEach(function (s, i) {
+          if (String(s.program).toUpperCase() !== want) return;
+          if (s.lineNo < line) before = i;
+          else if (after < 0) after = i;
+        });
+        at.push(before >= 0 ? before + 1 : after);
+      }
+    }
+    for (var k = 0; k < at.length; k++) if (at[k] >= (from || 0)) return at[k];
+    return at[0];
   }
 
   /* The program line number a text row belongs to (a wrapped instruction's
@@ -966,13 +988,14 @@
     segs.forEach(function (s) { total += s.samples.length; });
     var stride = Math.max(1, Math.ceil(total / MAX_PATH_POINTS));
     var own = String(run.entryName).toUpperCase();
+    var on = pose && !pose.start ? pose.i : -1;         // the move the arm is on or has just finished
     segs.forEach(function (s, i) {
       var bad = s.unreachable || (s.limitHits && s.limitHits.length);
-      var color = pose && i === pose.i ? 'arm' : bad ? 'warn' : String(s.program).toUpperCase() === own ? 'path' : 'ref';
+      var color = i === on ? 'arm' : bad ? 'warn' : String(s.program).toUpperCase() === own ? 'path' : 'ref';
       var pts = [];
       s.samples.forEach(function (x, k) { if (k % stride === 0 || k === s.samples.length - 1) pts.push(x.p); });
-      g.lines.push({ pts: pts, color: color, w: pose && i === pose.i ? 3.5 : 2, dash: s.type === 'J' ? [6, 4] : null });
-      if (segs.length <= 400) g.dots.push({ p: s.taught, color: color, r: pose && i === pose.i ? 3.5 : 2 });
+      g.lines.push({ pts: pts, color: color, w: i === on ? 3.5 : 2, dash: s.type === 'J' ? [6, 4] : null });
+      if (segs.length <= 400) g.dots.push({ p: s.taught, color: color, r: i === on ? 3.5 : 2 });
     });
     if (pose) {
       var s2 = pose.seg, past = !lib.withinLimits(pose.j);
@@ -982,7 +1005,7 @@
       var tcp = lib.fk(pose.j, s2.utoolPose || null);
       if (s2.utoolPose) g.lines.push({ pts: [lib.origin(lib.fk(pose.j, null)), lib.origin(tcp)], color: 'muted', w: 1.5, dash: [4, 3] });
       g.triads.push(triadOf(lib, tcp, r * 0.07, s2.utool ? 'UT' + s2.utool : 'faceplate', false));
-      g.note = 'move ' + (pose.i + 1) + ' of ' + segs.length + (past ? ' · an axis is past its limit' : '') + (stride > 1 ? ' · path thinned' : '');
+      g.note = (pose.start ? 'start' : (pose.at ? 'at ' : 'move ') + (pose.i + 1) + ' of ' + segs.length) + (past ? ' · an axis is past its limit' : '') + (stride > 1 ? ' · path thinned' : '');
     } else g.note = 'this run has no moves';
     return g;
   }

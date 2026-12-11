@@ -5090,10 +5090,11 @@
         getText: function () { return state.editDrafts[p.parsed.name] !== undefined ? state.editDrafts[p.parsed.name] : null; },
         reveal: function (line, o) {
           var old = cb.querySelector('.cline.path-cur');
-          if (old) old.classList.remove('path-cur');
+          if (old) old.classList.remove('path-cur', 'path-at');
           var el = line === null ? null : cb.querySelector('.cline[data-line="' + line + '"]');
           if (!el) return;
           el.classList.add('path-cur');
+          if (o && o.at) el.classList.add('path-at');   // the arm is at this line's point: the pendant's @
           if (o && o.scroll) el.scrollIntoView({ block: 'nearest' });
         }
       });
@@ -5232,16 +5233,19 @@
       renderStatus();
     }
     /* The row the program path is on (the Code tab's Path panel) is marked in
-     * the coloured copy, so no typed text moves and the caret is not touched. */
-    var hlRows = [], pathRow = -1;
+     * the coloured copy, so no typed text moves and the caret is not touched;
+     * `ln-at` adds the pendant's @ (in the padding, so no glyph moves) when
+     * the arm is at that line's point. */
+    var hlRows = [], pathRow = -1, pathAt = false;
     function drawHl() {
       // the trailing newline keeps the last line scrollable in step with the textarea
       hl.innerHTML = hlRows.map(function (html, i) {
-        return i === pathRow ? '<span class="ln-path">' + html + '</span>' : html;
+        return i === pathRow ? '<span class="ln-path' + (pathAt ? ' ln-at' : '') + '">' + html + '</span>' : html;
       }).join('\n') + '\n';
     }
     function markRow(row, o) {
       pathRow = row;
+      pathAt = !!(o && o.at);
       drawHl();
       if (row < 0 || !ta.isConnected || (o && o.scroll === false)) return;
       var m = colMetrics(), top = m.padT + row * m.lh;
@@ -8399,8 +8403,8 @@
     var box = h('div', { class: 'path-panel' });
     var summary = h('div', { class: 'path-sum' });
     var slider = h('input', { type: 'range', min: 0, max: 0, step: 1, value: 0, 'aria-label': 'Position along the program path', title: 'Scrub the program path' });
-    var prev = h('button', { class: 'btn subtle', text: '◀', title: 'Previous move', type: 'button' });
-    var next = h('button', { class: 'btn subtle', text: '▶', title: 'Next move', type: 'button' });
+    var prev = h('button', { class: 'btn subtle', text: '◀', title: 'Previous taught point', type: 'button' });
+    var next = h('button', { class: 'btn subtle', text: '▶', title: 'Next taught point', type: 'button' });
     var readout = h('div', { class: 'path-read mono' });
     var sigIn = h('input', {
       type: 'text', class: 'path-signals', spellcheck: 'false', 'aria-label': 'Signals and registers to run with',
@@ -8420,17 +8424,29 @@
 
     function segCount() { return run && run.plan ? run.plan.segments.length : 0; }
 
+    /* Positions count as the pendant does: whole number k is the arm at the
+     * end of move k (its taught point, marked @ in the listing as the pendant
+     * marks the position the robot is at), 0 is the start pose, and the
+     * fraction between k-1 and k is that far through move k. */
+    function poseNow() { return segCount() ? SK.pathPose(run, pos) : null; }
+
     function reveal(scroll) {
-      var s = run && run.plan ? run.plan.segments[Math.floor(Math.min(pos, Math.max(0, segCount() - 1)))] : null;
+      var pp = poseNow(), s = pp && !pp.start ? pp.seg : null;
       var mine = s && String(s.program).toUpperCase() === String(run.entryName).toUpperCase();
-      hooks.reveal(mine ? s.lineNo : null, { scroll: scroll });
+      hooks.reveal(mine ? s.lineNo : null, { scroll: scroll, at: !!(pp && pp.at) });
     }
 
     function paintReadout() {
       readout.innerHTML = '';
-      if (!segCount()) return;
-      var i = Math.min(Math.floor(pos), segCount() - 1), d = SK.describeSegment(run, i);
-      readout.appendChild(h('span', { text: 'move ' + (i + 1) + '/' + segCount() + '  ' }));
+      var pp = poseNow();
+      if (!pp) return;
+      if (pp.start) {
+        readout.appendChild(h('span', { text: 'start' }));
+        readout.appendChild(h('span', { class: 'muted', text: '  ' + run.start.from + ' · move 1 next' }));
+        return;
+      }
+      var i = pp.i, d = SK.describeSegment(run, i);
+      readout.appendChild(h('span', { text: (pp.at ? 'at ' : 'move ') + (i + 1) + '/' + segCount() + '  ' }));
       readout.appendChild(h('span', { class: 'path-move', text: d.text }));
       readout.appendChild(h('span', { class: 'muted', text: '  ' + [d.speed, d.term, d.pair, (String(d.program).toUpperCase() === String(run.entryName).toUpperCase() ? '' : 'in ' + d.program + ' ') + 'line ' + d.line, d.seconds.toFixed(2) + ' s'].filter(Boolean).join(' · ') }));
       d.flags.forEach(function (f) { readout.appendChild(h('div', { class: 'sim-problem', text: f })); });
@@ -8443,7 +8459,7 @@
       state.pathFor = name;
       slider.value = String(Math.round(pos * STEPS));
       if (cursors.length && n) {
-        var sg = run.plan.segments[Math.min(Math.floor(pos), n - 1)], t = sg.t0 + (pos >= n ? 1 : pos - Math.floor(pos)) * sg.duration;
+        var pp = SK.pathPose(run, pos), t = pp.seg.t0 + pp.f * pp.seg.duration;
         cursors.forEach(function (c) { c.style.left = (t / (run.duration || 1) * 100) + '%'; });
       }
       paintReadout();
@@ -8469,10 +8485,14 @@
         var rp = by[w.id], o = SK.refOrigin(rp);
         var strip = h('div', { class: 'ref-strip' });
         w.spans.forEach(function (s) {
-          var b = h('span', { class: 'ref-span', title: 'ON from move ' + (s.i0 + 1) + ' to ' + (s.i1 + 1) + ' — click to go there' });
+          var b = h('span', { class: 'ref-span', title: 'ON from move ' + (s.i0 + 1) + ' to ' + (s.i1 + 1) + ' — click to go where it turns ON' });
           b.style.left = (s.t0 / dur * 100) + '%';
           b.style.width = Math.max(0.8, (s.t1 - s.t0) / dur * 100) + '%';
-          b.addEventListener('click', function () { setPos(s.i0, 'button'); });
+          b.addEventListener('click', function () {
+            // the moment it turns ON, as a position inside move i0
+            var sg = run.plan.segments[s.i0];
+            setPos(s.i0 + Math.max(0, Math.min(1, (s.t0 - sg.t0) / (sg.duration || 1))), 'button');
+          });
           strip.appendChild(b);
         });
         var c = h('span', { class: 'ref-cursor' });
@@ -8589,12 +8609,13 @@
     sigIn.addEventListener('change', commitSignals);
     sigIn.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); commitSignals(); } });
 
-    /* The caret went to a program line: go to the move it makes. A line that
-     * does not move belongs to the move before it. */
+    /* The caret went to a program line: put the arm where that line leaves
+     * it (the end of its move; a line that does not move, where the move
+     * before it ended). Already on or inside that move: stay put. */
     function followLine(num) {
       if (!run || run.error || !segCount() || num === null) return;
-      var idx = SK.segmentForLine(run, run.entryName, num, Math.floor(pos));
-      if (idx >= 0 && idx !== Math.floor(pos)) setPos(idx, 'listing');
+      var p = SK.segmentForLine(run, run.entryName, num, pos);
+      if (p >= 0 && !(pos > p - 1 && pos <= p)) setPos(p, 'listing');
     }
 
     var timer = null;

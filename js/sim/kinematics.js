@@ -1,4 +1,4 @@
-/* GENERATED from SimBot b2a76a1 by tools/sync-simbot.js — edit in SimBot.
+/* GENERATED from SimBot a35f43c by tools/sync-simbot.js — edit in SimBot.
  * Source: SimBot src/kinematics.js.
  * Never edit this file: change SimBot's src/, run its tests, then re-run the tool. */
 (function (global) {
@@ -715,6 +715,38 @@ function ikForConfig(worldPose, cfg, seed, utool = null) {
 
 // The same point reached a different way: hold the tool still and step to
 // another branch. `which` is 'flip', 'elbowDown' or 'back'.
+// The solution JOINT motion drives a Cartesian target to, from the
+// configuration a pendant writes beside the point: 'N U T, 0, 0, 1' is the
+// three letters parseConfig reads (wrist flip, elbow, front/back), then the
+// turn numbers of J1, J4 and J6. Joint motion goes to the configured
+// solution: the letters pick the arm shape, and each turn number picks which
+// of that axis's equivalent angles it stops at -- turn 1 is the base angle
+// plus 360 -- so a point taught at J6 = 362 is reached by rolling J6 the
+// whole turn, not at the J6 = 2 that is the same pose and the nearest
+// solution. The axes without a turn number (J2, J3, J5) take the angle
+// nearest the seed within travel. The same rule as the reach check, so the
+// two agree on where the arm ends up.
+//
+// Null when no solution has the taught shape. A configured angle past the
+// travel limit is handed back as it is: the controller would fault there,
+// and drawing the limit it hits says more than a pose it would not go to.
+function ikTaught(worldPose, cfg, seed, utool = null) {
+  if (!cfg) return null;
+  const turns = Array.isArray(cfg.turns) ? cfg.turns : [0, 0, 0];
+  const base = (v) => ((((v + 180) % 360) + 360) % 360) - 180;
+  let best = null, bestCost = Infinity;
+  for (const sol of ikAll(worldPose, utool)) {
+    if (!sameConfig(sol.branch, cfg)) continue;
+    const j = unwindToSeed(sol.j, seed || sol.j);
+    [[0, 0], [3, 1], [5, 2]].forEach(([axis, k]) => {
+      j[axis] = base(sol.j[axis]) + 360 * (turns[k] || 0);
+    });
+    const cost = seed ? j.reduce((a, v, i) => a + Math.abs(v - seed[i]), 0) : 0;
+    if (cost < bestCost) { bestCost = cost; best = { j, branch: sol.branch }; }
+  }
+  return best;
+}
+
 function flipConfig(j, which, utool = null) {
   const now = configOf(j, utool);
   if (!now) return null;
@@ -764,5 +796,5 @@ function ikNearest(worldPose, seed, utool = null) {
   return best;
 }
 
-Object.assign(S, { DEG, RAD, MODELS, DEFAULT_MODEL, loadLibrary, GEOM, LIMITS, SPEEDS, MODEL, modelFor, canSimulate, setModel, useControllerLimits, compareModel, J23_FACTOR, identity, mul, mulAll, trans, rotX, rotY, rotZ, invert, origin, axis, wprToPose, poseToWpr, toModelJ3, toPendantJ3, fkFrames, rpyMat, linkPoses, fk, matToQuat, quatToMat, slerp, ikAll, formatConfig, parseConfig, sameConfig, configOf, ikForConfig, flipConfig, withinLimits, ikNearest });
+Object.assign(S, { DEG, RAD, MODELS, DEFAULT_MODEL, loadLibrary, GEOM, LIMITS, SPEEDS, MODEL, modelFor, canSimulate, setModel, useControllerLimits, compareModel, J23_FACTOR, identity, mul, mulAll, trans, rotX, rotY, rotZ, invert, origin, axis, wprToPose, poseToWpr, toModelJ3, toPendantJ3, fkFrames, rpyMat, linkPoses, fk, matToQuat, quatToMat, slerp, ikAll, formatConfig, parseConfig, sameConfig, configOf, ikForConfig, ikTaught, flipConfig, withinLimits, ikNearest });
 })(typeof window !== 'undefined' ? window : globalThis);

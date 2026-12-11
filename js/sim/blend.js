@@ -1,4 +1,4 @@
-/* GENERATED from SimBot b2a76a1 by tools/sync-simbot.js — edit in SimBot.
+/* GENERATED from SimBot a35f43c by tools/sync-simbot.js — edit in SimBot.
  * Source: SimBot src/blend.js.
  * Never edit this file: change SimBot's src/, run its tests, then re-run the tool. */
 (function (global) {
@@ -160,36 +160,94 @@ function blendCorners(segments, warnings = [], opts = {}) {
     const from = at(a.samples, lensA, totalA - dA);
     const to = at(b.samples, lensB, dB);
 
-    // Even, so that t = 0.5 is a sample: that is where the corner is handed
-    // from one move to the next, and both need to own the same point.
+    // A sample every couple of degrees of joint swing, and never fewer than
+    // four, so the handover below has somewhere to land.
     const swing = Math.max(...corner.j.map((v, k) =>
       Math.abs(v - from.j[k]) + Math.abs(to.j[k] - v)));
-    const steps = Math.max(4, 2 * Math.ceil(swing / 4));
+    const steps = Math.max(4, Math.ceil(swing / 2));
 
     // The number worth reporting is the CLOSEST the path gets to the point,
     // not the furthest: "it misses P[12] by 180 mm" is the question someone
     // looking at a corner is asking. The furthest point of a blend is just
     // where it starts, which is the trim distance and says nothing.
-    const headA = [], tailB = [];
-    let deviation = Infinity;
-    for (let k = 0; k <= steps; k++) {
-      const t = k / steps;
+    const along = (t) => {
       const j = bezier(from.j, corner.j, to.j, t);
-      if (t <= 0.5) {
-        const p = origin(fk(j, a.utoolPose));
-        deviation = Math.min(deviation, dist(p, corner.p));
-        headA.push({ f: from.f + (1 - from.f) * (t / 0.5), j, p });
-      }
-      if (t >= 0.5) {
-        const p = origin(fk(j, b.utoolPose));
-        deviation = Math.min(deviation, dist(p, corner.p));
-        tailB.push({ f: to.f * ((t - 0.5) / 0.5), j, p });
+      const p = origin(fk(j, a.utoolPose));
+      return { t, j, p, d: dist(p, corner.p) };
+    };
+
+    // The corner is handed from one move to the next at the point of closest
+    // approach, so that "the end of this move" is the arm as near its taught
+    // point as the rounding lets it get, and the first sample of the next
+    // move is that same point. The middle of the curve (t = 0.5) is NOT that
+    // place unless both legs were trimmed alike: a long fast move into a
+    // short slow one trims hundreds of millimetres on one side and one on
+    // the other, and the midpoint then sits most of the way back along the
+    // long leg while the path passes within a millimetre of the point just
+    // before the next move begins. A coarse scan finds the nearest sample,
+    // a golden-section search between its neighbours finds the point.
+    const scan = [];
+    for (let k = 0; k <= steps; k++) scan.push(along(k / steps));
+    let near = 0;
+    scan.forEach((s, k) => { if (s.d < scan[near].d) near = k; });
+    let lo = scan[Math.max(near - 1, 0)].t, hi = scan[Math.min(near + 1, steps)].t;
+    const G = (Math.sqrt(5) - 1) / 2;
+    let x1 = along(hi - G * (hi - lo)), x2 = along(lo + G * (hi - lo));
+    for (let n = 0; n < 60 && hi - lo > 1e-7; n++) {
+      if (x1.d < x2.d) { hi = x2.t; x2 = x1; x1 = along(hi - G * (hi - lo)); }
+      else { lo = x1.t; x1 = x2; x2 = along(lo + G * (hi - lo)); }
+    }
+    // Both ends of the curve stay off the handover (the curve is always
+    // nearer the point somewhere inside than at either trim), so each move
+    // keeps at least one sample of the corner.
+    const tHand = Math.min(Math.max((x1.d < x2.d ? x1 : x2).t, 1e-6), 1 - 1e-6);
+
+    // The samples are then laid out evenly on each side of the handover, as
+    // near to the same spacing as whole steps allow, rather than the found
+    // point being dropped in among evenly spaced ones: the pace pass takes
+    // second differences over each move's samples, and one sample close
+    // beside another reads as an acceleration spike that is not on the path.
+    // A corner into a move a few millimetres long gets a tail of two samples
+    // a hair apart, which is what is left of it.
+    const nH = Math.max(1, Math.round(steps * tHand)), nT = Math.max(1, Math.round(steps * (1 - tHand)));
+    const arc = [];
+    for (let k = 0; k <= nH; k++) arc.push(along(k === nH ? tHand : tHand * k / nH));
+    for (let k = 1; k <= nT; k++) arc.push(along(k === nT ? 1 : tHand + (1 - tHand) * k / nT));
+    let deviation = Infinity;
+    for (const s of arc) if (s.d < deviation) deviation = s.d;
+
+    // Time moves with the handover. The corner is one constant-acceleration
+    // curve, so the arm's time through it runs linearly with t, and the
+    // handover comes t* of the way through the corner's time -- not at the
+    // end of the first move's share of it, which is where the two differ
+    // whenever the legs were trimmed unevenly. So the first move ends later
+    // by exactly the time it takes to reach the closest point, the second
+    // starts later by the same amount, and the total is untouched. Every
+    // kept sample's f is restated against its move's new duration, so no
+    // sample moves in absolute time; the whole corner then has the one
+    // velocity it should, with no kink at the handover.
+    const halfA = (1 - from.f) * a.duration, halfB = to.f * b.duration;
+    const T = halfA + halfB, tau = tHand * T;
+    const durA = a.duration - halfA + tau, durB = b.duration + halfA - tau;
+
+    const headA = [], tailB = [];
+    for (const s of arc) {
+      if (s.t <= tHand) headA.push({ f: (from.f * a.duration + s.t * T) / durA, j: s.j, p: s.p });
+      if (s.t >= tHand) {
+        tailB.push({ f: (s.t - tHand) * T / durB, j: s.j,
+          p: b.utoolPose === a.utoolPose ? s.p : origin(fk(s.j, b.utoolPose)) });
       }
     }
 
     const beforeA = limitsHit(a.samples), beforeB = limitsHit(b.samples);
-    a.samples = a.samples.filter((s, k) => lensA[k] <= totalA - dA).concat(headA);
-    b.samples = tailB.concat(b.samples.filter((s, k) => lensB[k] >= dB));
+    const keptA = a.samples.filter((s, k) => lensA[k] <= totalA - dA);
+    const keptB = b.samples.filter((s, k) => lensB[k] >= dB);
+    for (const s of keptA) s.f = s.f * a.duration / durA;
+    for (const s of keptB) s.f = (halfA - tau + s.f * b.duration) / durB;
+    a.samples = keptA.concat(headA);
+    b.samples = tailB.concat(keptB);
+    a.duration = durA; a.t1 = a.t0 + durA;
+    b.duration = durB; b.t0 = a.t1;
 
     for (const [seg, before] of [[a, beforeA], [b, beforeB]]) {
       const after = limitsHit(seg.samples);

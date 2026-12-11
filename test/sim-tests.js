@@ -462,23 +462,36 @@ console.log('\n-- program path --');
   const miss = Math.hypot(tcpWant[0] - got[0], tcpWant[1] - got[1], tcpWant[2] - got[2]);
   check(runMini.moves === 1 && miss < 0.05, 'L PR[30] in UF3/UT1 ends on PR[30] as saved (' + miss.toFixed(4) + ' mm)');
 
-  // the scrubber's two directions
+  // the scrubber's two directions: a whole position is the arm at that move's taught point
   const first = segs[0];
-  check(SimKit.segmentForLine(run, '_PK_CONV', first.lineNo, 0) === 0, 'a move line maps to its move');
+  check(SimKit.segmentForLine(run, '_PK_CONV', first.lineNo, 0) === 1, 'a move line maps to the end of its move (position 1 for move 1)');
   const nonMove = first.lineNo + 1;
-  check(SimKit.segmentForLine(run, '_PK_CONV', nonMove, 0) === 0, 'a line that does not move belongs to the move before it');
+  check(SimKit.segmentForLine(run, '_PK_CONV', nonMove, 0) === 1, 'a line that does not move sits where the move before it ended');
+  const lineBefore = Math.min(...segs.filter((s) => s.program.toUpperCase() === '_PK_CONV').map((s) => s.lineNo));
+  check(SimKit.segmentForLine(run, '_PK_CONV', 1, 0) === 0 && lineBefore > 1, 'a line before any move is the start (0)');
+  const nonMoveTraced = run.plan.trace.find((e) => e.prog.toUpperCase() === '_PK_CONV' && e.move === null && e.line > first.lineNo + 1 && e.line < segs[segs.length - 1].lineNo);
+  const movesBeforeIt = run.plan.trace.slice(0, run.plan.trace.indexOf(nonMoveTraced)).filter((e) => e.move !== null).length;
+  check(nonMoveTraced && SimKit.segmentForLine(run, '_PK_CONV', nonMoveTraced.line, 0) === movesBeforeIt, 'a traced line that does not move counts the moves made before it ran (line ' + (nonMoveTraced && nonMoveTraced.line) + ' -> ' + movesBeforeIt + ')');
+  check(SimKit.segmentForLine(run, '_PK_CONV', first.lineNo, 0.4) === 1 && SimKit.segmentForLine(run, '_PK_CONV', first.lineNo, 1) === 1, 'from inside or at the end of its move, a line is still its own end');
+  const lastOwn = segs.map((s, i) => s.program.toUpperCase() === '_PK_CONV' ? i : -1).filter((i) => i >= 0).pop();
+  check(SimKit.segmentForLine(run, '_PK_CONV', 9999, 0) === lastOwn + 1, 'an untraced line after the last move is the end of the last move before it');
   check(SimKit.segmentsAtLine(run, '_pk_conv', first.lineNo)[0] === 0, 'program names match regardless of case');
-  const p0 = SimKit.pathPose(run, 0), p1 = SimKit.pathPose(run, 1.5), pEnd = SimKit.pathPose(run, 999);
-  check(p0.i === 0 && p1.i === 1 && Math.abs(p1.f - 0.5) < 1e-9 && pEnd.i === segs.length - 1 && pEnd.f === 1, 'pathPose: whole numbers start a move, the fraction is how far through, past the end clamps');
-  check(p0.j.every(Number.isFinite) && p1.j.every(Number.isFinite), 'pathPose gives joint angles');
+  const p0 = SimKit.pathPose(run, 0), p1 = SimKit.pathPose(run, 1), p15 = SimKit.pathPose(run, 1.5), pEnd = SimKit.pathPose(run, 999);
+  check(p0.i === 0 && p0.f === 0 && p0.start && !p0.at, 'pathPose 0: the start pose, before move 1');
+  check(p1.i === 0 && p1.f === 1 && p1.at && !p1.start, 'pathPose 1: the end of move 1');
+  check(p1.j.every((v, k) => Math.abs(v - first.samples[first.samples.length - 1].j[k]) < 1e-6), 'position 1 draws the arm at the last sample of move 1');
+  check(p15.i === 1 && Math.abs(p15.f - 0.5) < 1e-9 && !p15.at, 'pathPose 1.5: halfway through move 2');
+  check(pEnd.i === segs.length - 1 && pEnd.f === 1 && pEnd.at, 'past the end clamps to the last taught point');
+  check(p0.j.every(Number.isFinite) && p15.j.every(Number.isFinite), 'pathPose gives joint angles');
   const d0 = SimKit.describeSegment(run, 0);
   check(d0.line === first.lineNo && d0.pair === 'UF3/UT1' && /^J PR\[31\]/.test(d0.text), 'a move in words: ' + d0.text + ' · ' + d0.speed + ' · ' + d0.term);
 
   // geometry: one line per move, the arm at the scrubber, stable framing
-  const g1 = SimKit.pathGeometry(run, 0), g2 = SimKit.pathGeometry(run, 4.5);
+  const g1 = SimKit.pathGeometry(run, 1), g2 = SimKit.pathGeometry(run, 4.5), g0 = SimKit.pathGeometry(run, 0);
   check(g1.lines.length >= segs.length + 1 && g1.dots.length >= segs.length, 'one line per move, then the arm (and its tool)');
   check(g1.fit.radius === g2.fit.radius && g1.fit.center.join() === g2.fit.center.join(), 'the framing does not move while scrubbing');
-  check(g1.lines.filter((l) => l.color === 'arm').length >= 2, 'the current move is drawn in the accent colour');
+  check(g1.lines.filter((l) => l.color === 'arm').length >= 2 && g1.lines[0].color === 'arm' && /^at 1 of/.test(g1.note), 'at position 1 move 1 is the accent move: ' + g1.note);
+  check(g0.lines.slice(0, segs.length).every((l) => l.color !== 'arm') && g0.note === 'start', 'at the start no move is the accent move');
 
   // rows of the editor text <-> program lines (CRLF, a wrapped instruction, the /POS block)
   const txt = '/PROG  X\r\n/ATTR\r\n/MN\r\n   1:  !hi ;\r\n   2:L P[1] 100mm/sec\r\n      FINE ;\r\n  10:  CALL Y ;\r\n/POS\r\nP[1]{\r\n   GP1:\r\n};\r\n/END\r\n';

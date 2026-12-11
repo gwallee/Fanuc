@@ -1,4 +1,4 @@
-/* GENERATED from SimBot b2a76a1 by tools/sync-simbot.js — edit in SimBot.
+/* GENERATED from SimBot a35f43c by tools/sync-simbot.js — edit in SimBot.
  * Source: SimBot src/motion.js.
  * Never edit this file: change SimBot's src/, run its tests, then re-run the tool. */
 (function (global) {
@@ -12,7 +12,7 @@ if (typeof module !== 'undefined' && module.exports) {
   require('./pace.js');
   module.exports = S;
 }
-const { DEG, fk, ikNearest, wprToPose, matToQuat, quatToMat, slerp, origin, withinLimits, LIMITS, SPEEDS, invert, mul, runTP, stateAt, evalRefPos, blendCorners, annotatePace } = S;
+const { DEG, fk, ikNearest, ikTaught, parseConfig, formatConfig, wprToPose, matToQuat, quatToMat, slerp, origin, withinLimits, LIMITS, SPEEDS, invert, mul, runTP, stateAt, evalRefPos, blendCorners, annotatePace } = S;
 
 // Turns an executed TP program into a sampled joint-space path.
 //
@@ -25,11 +25,12 @@ const { DEG, fk, ikNearest, wprToPose, matToQuat, quatToMat, slerp, origin, with
 // next to fast air moves. They are not cycle times: there is no acceleration
 // model and no controller lookahead.
 //
-// CNT corners are rounded by src/blend.js, but only when asked, and the
-// durations do not change when they are. A blend genuinely saves time on the
-// robot -- that is what it is for -- so the timings stay wrong either way,
-// and a partly corrected number is harder to disbelieve than an honest
-// "indicative".
+// CNT corners are rounded by src/blend.js, but only when asked, and the total
+// does not change when they are (a corner can move time from one of its two
+// moves to the other: the first ends where the arm is closest to its point).
+// A blend genuinely saves time on the robot -- that is what it is for -- so
+// the timings stay wrong either way, and a partly corrected number is harder
+// to disbelieve than an honest "indicative".
 
 // Datasheet maxima of the robot being drawn, degrees per second. The same
 // array as SPEEDS in kinematics.js, so it follows a model change.
@@ -271,7 +272,20 @@ function planProgram(program, baseFrames, startJoints, registers = {}, opts = {}
     if (spec.type === 'J') {
       let target = end.joints;
       if (!target) {
-        const sol = ikNearest(end.tcp, cur, utool);
+        // Joint motion goes to the configured solution. A Cartesian point
+        // carries the configuration it was taught in -- CONFIG : 'N U T, 0,
+        // 0, 1' in a .LS, the same string in POSREG.VA: the arm shape, then
+        // the J1 / J4 / J6 turn numbers -- and that is the solution the
+        // controller drives a J move to, a full turn of J6 included. The
+        // nearest solution stands in only for a point with no configuration,
+        // or one taught in a shape that cannot reach it. The reach check
+        // picks its solution by the same rule, so the two agree.
+        const cfg = parseConfig(spec.end.config);
+        let sol = cfg ? ikTaught(end.tcp, cfg, cur, utool) : null;
+        if (cfg && !sol) {
+          warnings.push(`${spec.program} line ${spec.lineNo}: ${spec.end.label} is taught as ${formatConfig(cfg)} but cannot be reached in that shape, so it was drawn in the nearest one`);
+        }
+        if (!sol) sol = ikNearest(end.tcp, cur, utool);
         if (!sol) {
           return { warning: `${spec.program} line ${spec.lineNo}: ${spec.end.label} cannot be reached in UF${ufNum}/UT${utNum} -- ${reachNote(end.tcp)}` };
         }
