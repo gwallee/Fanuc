@@ -340,6 +340,12 @@ kept at all (FanucStudio holds the library and SimBot stores nothing while hoste
 
 ### Slice 5: KCL over HTTP (verified on 317-079, V9.40, no login, 2026-11-30)
 
+- The read is automatic since build 179: `readRefFromRobot(then, {quiet:true})` runs on connect (with the
+  register files), on the data sidebar's Refresh, on the Registers & I/O tab's PR refresh and on "Import all",
+  so the Path panel judges the slots the pendant has now (a Spray window widened on the pendant showed
+  "never ON · nearest miss 1.4°" against the page's older copy). A quiet read toasts only a failure; the
+  Positions tab's Read button and its "read … from this robot" line stay.
+
 - Read: `GET /KCL/show%20var%20$REFPOS1[n]` (~0.65 s); `$REFPOS1` gives all 64
   (~64 KB). Through `robotGet` / `tunnel.connect()`.
 - Write: `GET /KCL/set%20var%20$REFPOS1[10].$PERCHTOL[1]%20%3D%200.0174533`.

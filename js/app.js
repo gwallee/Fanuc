@@ -609,7 +609,11 @@
    * one position, from a copy read that way; the bridge refuses unless the
    * controller answers, no program is running and the slot is still that copy,
    * saves the before-values, sends each field once and reads the slot back. The
-   * page asks first and keeps the result on the position until dismissed. */
+   * page asks first and keeps the result on the position until dismissed.
+   * The read is automatic as well: on connect, with "Import all", and with the
+   * register refreshes, so the Path panel judges the slots the pendant has now
+   * (a window re-taught on the pendant used to disagree with the page until
+   * someone pressed Read). One GET of ~64 KB; a quiet read toasts only a failure. */
   function kclLibrary() { return !!(state.server && state.robot.ip && state.library === state.robot.ip); }
 
   function robotLabel() {
@@ -617,9 +621,9 @@
     return n ? n + ' (' + state.robot.ip + ')' : state.robot.ip;
   }
 
-  function readRefFromRobot(then) {
+  function readRefFromRobot(then, opts) {
     if (!kclLibrary() || state.refBusy) return;
-    var ip = state.robot.ip;
+    var ip = state.robot.ip, quiet = !!(opts && opts.quiet);
     state.refBusy = true;
     render();
     api('/api/robot/refpos?ip=' + encodeURIComponent(ip)).then(function (b) {
@@ -631,7 +635,7 @@
       state.refExcerpts = b.excerpts || {};      // what the controller said for a slot that would not parse
       state.refIgnore = b.ignoreTasks || [];     // the bridge's list, shown in the write's confirm box
       if (then) then();
-      toast(SK.refReadSummary(state.sim.refInfo, b.positions.filter(function (r) { return !r.unused; }).length) + ' — ' + robotLabel() + '.', 4000);
+      if (!quiet) toast(SK.refReadSummary(state.sim.refInfo, b.positions.filter(function (r) { return !r.unused; }).length) + ' — ' + robotLabel() + '.', 4000);
     }).catch(function (e) {
       toast('Could not read reference positions: ' + e.message, 8000);
     }).then(function () {
@@ -2255,6 +2259,7 @@
       loadRobotPosregs();
       loadRobotStrregs();
       loadRobotInfo();
+      readRefFromRobot(undefined, { quiet: true });
       /* "Import programs" from a saved-robot row: connect (which switched
        * the library to this robot's) and pull everything in one gesture.
        * The Programs section is opened so the chips fill in visibly. */
@@ -2794,6 +2799,7 @@
 
   function importAllFromRobot(names) {
     var queue = names.slice();
+    readRefFromRobot(undefined, { quiet: true });   // the slots the programs run against, as of now
     state.robotImport = {
       total: names.length, done: 0, added: 0, skipped: 0, failed: 0,
       inFlight: {}, cancel: false
@@ -4756,6 +4762,7 @@
         class: 'btn subtle', text: 'Refresh', title: 'Re-read registers, PRs and I/O from ' + state.robot.ip,
         onclick: function () {
           loadRobotRegisters(); loadRobotPosregs(); loadRobotIO();
+          readRefFromRobot(undefined, { quiet: true });
           toast('Re-reading from ' + state.robot.ip + '…', 2500);
         }
       }));
@@ -11016,7 +11023,7 @@
 
   function dataRefresh(seg) {
     if (seg === 'r') loadRobotRegisters();
-    else if (seg === 'pr') loadRobotPosregs();
+    else if (seg === 'pr') { loadRobotPosregs(); readRefFromRobot(undefined, { quiet: true }); }
     else if (seg === 'sr') loadRobotStrregs();
     else loadRobotIO();
   }
