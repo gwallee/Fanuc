@@ -208,6 +208,25 @@
       .map(function (k) { return k + ' ' + e.coords[k].toFixed(1); }).join('  ');
   }
 
+  /* Tooltip for a PR[n] token in a listing: the register as the active
+   * library's POSREG.VA holds it, in the Registers & I/O tab's words. `reach`
+   * is the PR report's verdicts for it ("UF7/UT1 ok"), when a model is loaded.
+   *   PR[25] Spray-Orig · X 0.0  Y 0.0  Z 0.0  W 180.0  P 49.5  R 180.0 · N U T, 0, 0, 1 · UF7/UT1 ok
+   *   PR[7] · uninitialized */
+  function posregHover(e, reach) {
+    var s = 'PR[' + e.index + ']' + (e.group > 1 ? ' GP' + e.group : '') + (e.comment ? ' ' + e.comment : '');
+    if (e.rep === 'uninitialized') return s + ' · uninitialized';
+    s += ' · ' + posregValueStr(e);
+    if (e.config) s += ' · ' + e.config;
+    (reach || []).forEach(function (r) { if (r) s += ' · ' + r; });
+    return s;
+  }
+
+  // Tooltip for an R[n] token: "R[122] = 48 Grease Diameter"
+  function numregHover(e) {
+    return 'R[' + e.index + '] = ' + e.value + (e.comment ? ' ' + e.comment : '');
+  }
+
   /* ERRALL.LS / ERRACT.LS — controller error history, NEWEST FIRST:
    *   4695" 28-AUG-26 15:34:24 " ASBN-002 Error occurred during load  " " WARN   00000000" act"
    * "R E S E T" rows have no alarm code; a trailing "act" marks active alarms. */
@@ -384,7 +403,7 @@
       held: Object.prototype.hasOwnProperty.call(parsed.locked, key), protection: program.protection };
   }
 
-  var api = { parseVersion: parseVersion, parseNumreg: parseNumreg, parseStrreg: parseStrreg, rawLines: rawLines, parseIOComments: parseIOComments, parseIOState: parseIOState, parsePosreg: parsePosreg, posregValueStr: posregValueStr, parseErrall: parseErrall, parsePrgState: parsePrgState, parseTpDefaultProgram: parseTpDefaultProgram, assessProgramState: assessProgramState, taskPosition: taskPosition };
+  var api = { parseVersion: parseVersion, parseNumreg: parseNumreg, parseStrreg: parseStrreg, rawLines: rawLines, parseIOComments: parseIOComments, parseIOState: parseIOState, parsePosreg: parsePosreg, posregValueStr: posregValueStr, posregHover: posregHover, numregHover: numregHover, parseErrall: parseErrall, parsePrgState: parsePrgState, parseTpDefaultProgram: parseTpDefaultProgram, assessProgramState: assessProgramState, taskPosition: taskPosition };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   global.FanucVA = api;
 })(typeof window !== 'undefined' ? window : globalThis);

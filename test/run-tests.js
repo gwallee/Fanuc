@@ -429,6 +429,17 @@ check(pr20 && pr20.rep === 'cartesian' && pr20.coords.X === 17.764 && pr20.confi
 const pr7 = prsAll.find(r => r.index === 7 && r.group === 1);
 check(pr7 && pr7.rep === 'uninitialized', 'uninitialized PR[7] recognized');
 check(VA.posregValueStr(prHome).startsWith('J1 '), 'compact value string: ' + VA.posregValueStr(prHome));
+
+// the Code tab's hover text for PR[n] / R[n] tokens, from the same entries
+const pr30 = prsAll.find(r => r.index === 30 && r.group === 1);
+check(VA.posregHover(pr30) === 'PR[30] *Conv PKPL · X 1755.5  Y -1241.1  Z -794.9  W 0.7  P -1.1  R -60.4 · F U T, 0, 0, 0',
+  'PR hover: index, name, xyzwpr, config (' + VA.posregHover(pr30) + ')');
+check(VA.posregHover(pr30, ['UF7/UT1 ok', '']) === VA.posregHover(pr30) + ' · UF7/UT1 ok', 'PR hover appends each reach verdict, skipping empty ones');
+check(VA.posregHover(prHome) === 'PR[1] Home · ' + VA.posregValueStr(prHome), 'a joint PR hover shows J1..J6 and no config');
+check(VA.posregHover(pr7) === 'PR[7] · uninitialized', 'an uninitialized PR says so (' + VA.posregHover(pr7) + ')');
+check(VA.posregHover({ group: 2, index: 3, comment: 'rail', rep: 'joint', coords: { J1: 100 } }) === 'PR[3] GP2 rail · J1 100.0', 'a group >1 PR is marked GP');
+check(VA.numregHover({ index: 122, value: 48, comment: 'Grease Diameter' }) === 'R[122] = 48 Grease Diameter' && VA.numregHover({ index: 5, value: 1.5, comment: '' }) === 'R[5] = 1.5',
+  'R hover: "R[122] = 48 Grease Diameter", no trailing space without a comment');
 console.log('  (' + prsAll.length + ' entries parsed from the real backup, ' + prsAll.filter(r => r.rep !== 'uninitialized').length + ' initialized)');
 
 /* How many PRs a controller has is set at cold start ($MAXPREGNUM), so the

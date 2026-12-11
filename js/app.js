@@ -62,6 +62,7 @@
     sim: null,             // {lib, manual, spec, frames, curpos, taken, source, rev} — what the simulation knows of this library's robot
     simReading: false,     // Positions tab: reading the model off the connected robot
     prReport: null,        // {n: {kind, rows, computed}} reach verdicts of the PRs, from the active library's POSREG
+    itemHover: null,       // {r: {n: text}, pr: {n: text}} hover text of R[n] / PR[n] tokens in listings, from the active library
     prPickOpen: {},        // {n: true} PR rows showing their UF/UT picker
     posSel: null,          // the point the wireframe draws: {kind:'P', prog, id} | {kind:'PR', n, row}
     pathOpen: false,       // the Code tab's Path panel (the program's TCP path, scrubbed against the listing); persisted
@@ -397,6 +398,26 @@
       (state.extern.posregs || []).forEach(function (r2) { if (r2.group === 1 && r2.comment) { ln.pr[r2.index] = r2.comment; any = true; } });
       (state.extern.io || []).forEach(function (p2) { if (p2.comment) { ln.io[p2.type + '[' + p2.index + ']'] = p2.comment; any = true; } });
       if (any) state.liveNames = ln;
+    }
+    // hover text for the R[n] / PR[n] tokens of every listing: the value the
+    // active library holds, with a PR's reach verdicts when a model is loaded.
+    // Built once here, not per token: the listings re-render often.
+    state.itemHover = null;
+    if (state.extern) {
+      var hv = { r: {}, pr: {} }, anyHv = false;
+      (state.extern.registers || []).forEach(function (r2) { hv.r[r2.index] = VA.numregHover(r2); anyHv = true; });
+      (state.extern.posregs || []).forEach(function (r2) {
+        if (r2.group !== 1) return;
+        var rep = state.prReport && state.prReport[r2.index], reach = [];
+        if (rep && rep.kind === 'offset') reach.push('offset');
+        else if (rep) rep.rows.forEach(function (row) {
+          var d = SK.describePrRow(row, rep);
+          if (d.text && d.text !== '—') reach.push((d.pair ? d.pair + ' ' : '') + d.text);
+        });
+        hv.pr[r2.index] = VA.posregHover(r2, reach);
+        anyHv = true;
+      });
+      if (anyHv) state.itemHover = hv;
     }
     state.namesRev = (state.namesRev || 0) + 1; // invalidates highlight caches
     refreshCompare();
@@ -3111,11 +3132,17 @@
    * never for the editor overlay, which must align with the raw text. */
   function tokenize(s, live) {
     var ln = live ? state.liveNames : null;
+    // the value behind R[n] / PR[n], as a title: in the overlay too, since an
+    // attribute moves no glyph (the editor surfaces it through the textarea)
+    var hv = state.itemHover;
 
-    function liveSpan(cls, shown) {
-      // title stays free of ON/OFF etc. — later keyword passes rescan the
-      // whole string and would mangle spans inside an attribute
-      return '<span class="' + cls + ' tok-livename" title="Name from controller data">' + shown + '</span>';
+    function titleAttr(text) {
+      return text ? ' title="' + esc(text).replace(/"/g, '&quot;') + '"' : '';
+    }
+    function liveSpan(cls, shown, title) {
+      // a parked span is out of every later pass's reach, so the title may
+      // hold ON, OFF or any keyword without being painted
+      return '<span class="' + cls + ' tok-livename"' + titleAttr(title || 'Name from controller data') + '>' + shown + '</span>';
     }
 
     /* Every pass below rescans the WHOLE string, so a token that is already
@@ -3150,20 +3177,25 @@
       return park('<span class="tok-kw">' + kw + '</span> <span class="tok-call" data-call="' + name + '" title="Ctrl+click to open ' + name + '">' + name + '</span>');
     });
     s = s.replace(/\b(PR|AR|SR|GP\d+)\[[^\]]*\]/g, function (m0, kind) {
-      if (ln && kind === 'PR') {
+      if (kind === 'PR' && (ln || hv)) {
+        // PR[26,3] is an element of PR[26]: same name, same value shown
         var pm = m0.match(/^PR\[\s*(\d+)((?:\s*,\s*\d+)?)\s*(?::([^\]]*))?\]$/);
-        if (pm && ln.pr[pm[1]] !== undefined) {
-          return park(liveSpan('tok-reg', 'PR[' + pm[1] + pm[2] + ':' + esc(ln.pr[pm[1]]) + ']', pm[3]));
+        var ptip = pm && hv ? hv.pr[pm[1]] : null;
+        if (pm && ln && ln.pr[pm[1]] !== undefined) {
+          return park(liveSpan('tok-reg', 'PR[' + pm[1] + pm[2] + ':' + esc(ln.pr[pm[1]]) + ']', ptip));
         }
+        if (ptip) return park('<span class="tok-reg"' + titleAttr(ptip) + '>' + m0 + '</span>');
       }
       return park('<span class="tok-reg">' + m0 + '</span>');
     });
     s = s.replace(/(^|[^A-Z>])(R\[[^\]]*\])/g, function (_, pre, r) {
-      if (ln) {
+      if (ln || hv) {
         var rm = r.match(/^R\[\s*(\d+)\s*(?::([^\]]*))?\]$/);
-        if (rm && ln.r[rm[1]] !== undefined) {
-          return pre + park(liveSpan('tok-reg', 'R[' + rm[1] + ':' + esc(ln.r[rm[1]]) + ']', rm[2]));
+        var rtip = rm && hv ? hv.r[rm[1]] : null;
+        if (rm && ln && ln.r[rm[1]] !== undefined) {
+          return pre + park(liveSpan('tok-reg', 'R[' + rm[1] + ':' + esc(ln.r[rm[1]]) + ']', rtip));
         }
+        if (rtip) return pre + park('<span class="tok-reg"' + titleAttr(rtip) + '>' + r + '</span>');
       }
       return pre + park('<span class="tok-reg">' + r + '</span>');
     });
@@ -5312,18 +5344,40 @@
       }
       return null;
     }
+    /* The textarea's own title is the only tooltip the editor can show: the
+     * coloured copy underneath carries one per token, but the textarea takes
+     * the mouse. Written only on change — rewriting the attribute on every
+     * move restarts the browser's tooltip delay and it never appears. */
+    var taTitle = null;
+    function setTaTitle(t) {
+      if (t === taTitle) return;
+      taTitle = t;
+      if (t) ta.title = t; else ta.removeAttribute('title');
+    }
     function setCallHover(name, lbl) {
       ta.classList.toggle('call-link', !!(name || lbl));
-      if (name) ta.title = 'Ctrl+click to open ' + name;
-      else if (lbl) ta.title = 'Ctrl+click to go to LBL[' + lbl.n + ']' + (lbl.row < 0 ? ' (not defined here)' : '');
-      else if (ta.title) ta.removeAttribute('title');
+      setTaTitle(name ? 'Ctrl+click to open ' + name
+               : lbl ? 'Ctrl+click to go to LBL[' + lbl.n + ']' + (lbl.row < 0 ? ' (not defined here)' : '')
+               : null);
+    }
+    // hovering R[n] / PR[n] shows the value the active library holds for it
+    function setItemHover(e) {
+      var hv = state.itemHover, tip = null;
+      if (hv) {
+        var rc = mouseRC(e), it = itemAt(ta.value.split('\n')[rc.row] || '', rc.col);
+        if (it && (it.type === 'PR' || it.type === 'R')) tip = (it.type === 'PR' ? hv.pr : hv.r)[it.idx] || null;
+      }
+      setTaTitle(tip);
     }
     ta.addEventListener('mousemove', function (e) {
       if (e.buttons & 1) updatePos();                 // drag-selecting: Sel counts live
       if ((e.ctrlKey || e.metaKey) && !e.altKey) {
         var rc = mouseRC(e), called = callAt(rc);
         setCallHover(called, called ? null : lblAt(rc));
-      } else setCallHover(null);
+      } else {
+        ta.classList.remove('call-link');
+        setItemHover(e);
+      }
     });
     ta.addEventListener('keyup', function (e) { if (e.key === 'Control' || e.key === 'Meta') setCallHover(null); });
     ta.addEventListener('mouseleave', function () { setCallHover(null); });
@@ -5459,17 +5513,19 @@
       if (!ln) return null;
       var rows = ta.value.split('\n');
       var row = caretRow();
-      var col = ta.selectionStart - rowStart(rows, row);
-      var txt = rows[row] || '';
+      var it = itemAt(rows[row] || '', ta.selectionStart - rowStart(rows, row));
+      if (!it) return null;
+      var name = it.type === 'R' ? ln.r[it.idx]
+               : it.type === 'PR' ? ln.pr[it.idx]
+               : ln.io[it.type + '[' + it.idx + ']'];
+      return { key: it.type + '[' + it.idx + ']', name: name || null };
+    }
+    // the register / PR / I/O token under column `col` of one row of text
+    function itemAt(txt, col) {
       var re = /\b(DI|DO|RI|RO|GI|GO|UI|UO|SI|SO|WI|WO|F|M|PR|R)\[\s*(\d+)[^\]]*\]?/g;
       var m;
       while ((m = re.exec(txt)) !== null) {
-        if (col < m.index || col > m.index + m[0].length) continue;
-        var type = m[1], idx = m[2];
-        var name = type === 'R' ? ln.r[idx]
-                 : type === 'PR' ? ln.pr[idx]
-                 : ln.io[type + '[' + idx + ']'];
-        return { key: type + '[' + idx + ']', name: name || null };
+        if (col >= m.index && col <= m.index + m[0].length) return { type: m[1], idx: m[2] };
       }
       return null;
     }
