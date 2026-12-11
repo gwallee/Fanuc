@@ -1448,33 +1448,73 @@
     });
   }
 
-  function api(pathname) {
-    return fetch(pathname).then(function (r) {
+  /* How long a robot read may stay unanswered before the page calls it an
+   * error. Every stored read (registers, PRs, SRs, I/O, the file list) is
+   * null until its promise settles, and null draws as "reading…" — a reply
+   * that never comes left a page saying that for an hour while the bridge
+   * answered the same request in 150 ms. The bridge bounds its own work, so
+   * this limit sits above the longest answer it can legitimately take and
+   * only fires when no answer is coming at all:
+   *   HTTP read of /MD/<file>     ROBOT_TIMEOUT_MS = 6 s (server.js)
+   *   FTP fallback, per call      connect 10 s + login + RETR, each reply and
+   *                               the data socket idle-limited at 10 s
+   *                               (DEFAULT_TIMEOUT, lib/ftp.js), one retry
+   *                               when a pooled connection died idle
+   *   FTP pool                    one queue per robot — connecting queues up
+   *                               to five reads (list, NUMREG, POSREG, STRREG,
+   *                               VERSION/SUMMARY), so a robot that drops
+   *                               every FTP SYN costs ~10 s a read, ~50 s
+   *                               for the last one in line
+   * Dead robot, worst case: 6 s HTTP + ~50 s of queue ≈ 60 s. 90 s leaves a
+   * margin for a slow controller that does answer. Nothing retries on
+   * timeout: a hidden retry would hide the stall again. */
+  var ROBOT_READ_TIMEOUT_MS = 90000;
+  var ROBOT_READ_TIMEOUT_TEXT = 'no answer within ' + Math.round(ROBOT_READ_TIMEOUT_MS / 1000) + ' s — Refresh to read again';
+
+  /* fetch() with an optional deadline (opts.timeoutMs). Past it the request
+   * is aborted and the promise rejects with the timeout text — also when the
+   * headers had arrived and the body stalled, which bridgeJSON would
+   * otherwise read as an empty reply. Any other failure keeps its own
+   * message. */
+  function fetchTimed(pathname, init, opts, noAnswer) {
+    var ctl = null, timer = null, timedOut = false;
+    init = init || {};
+    if (opts && opts.timeoutMs && typeof AbortController === 'function') {
+      ctl = new AbortController();
+      init.signal = ctl.signal;
+      timer = setTimeout(function () { timedOut = true; ctl.abort(); }, opts.timeoutMs);
+    }
+    function done() { if (timer) clearTimeout(timer); }
+    return fetch(pathname, init).then(function (r) {
       return bridgeJSON(r).then(function (body) {
+        done();
+        if (timedOut) throw new Error(ROBOT_READ_TIMEOUT_TEXT);
         if (!r.ok) throw new Error(body.error || ('HTTP ' + r.status));
         return body;
       });
     }, function () {
-      throw new Error('The bridge did not answer — check that the "Start FANUC Studio" window is still open, then try again.');
+      done();
+      throw new Error(timedOut ? ROBOT_READ_TIMEOUT_TEXT : noAnswer);
     });
   }
 
-  function postJSON(pathname, body) {
+  function api(pathname, opts) {
+    return fetchTimed(pathname, null, opts,
+      'The bridge did not answer — check that the "Start FANUC Studio" window is still open, then try again.');
+  }
+
+  function postJSON(pathname, body, opts) {
     var stale = staleRefusal(pathname);
     if (stale) return Promise.reject(new Error(stale));
-    return fetch(pathname, {
+    return fetchTimed(pathname, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body)
-    }).then(function (r) {
-      return bridgeJSON(r).then(function (b) {
-        if (!r.ok) throw new Error(b.error || ('HTTP ' + r.status));
-        return b;
-      });
-    }, function () {
-      throw new Error('The bridge did not answer.');
-    });
+    }, opts, 'The bridge did not answer.');
   }
+
+  // the robot reads whose stored value stays null until they settle
+  var ROBOT_READ = { timeoutMs: ROBOT_READ_TIMEOUT_MS };
 
   function detectServer() {
     if (location.protocol === 'file:') { state.server = false; renderConnect(); return; }
@@ -2201,7 +2241,7 @@
     state.robotCheck = null;   // verdicts belong to the robot they were read from
     state.tab = 'robot';
     render();
-    api('/api/robot/list?ip=' + encodeURIComponent(ip) + ftpQS()).then(function (b) {
+    api('/api/robot/list?ip=' + encodeURIComponent(ip) + ftpQS(), ROBOT_READ).then(function (b) {
       if (state.robot !== robot) return;
       state.robot.files = b.files;
       state.robot.loadedAt = new Date();
@@ -2264,7 +2304,7 @@
     robot.info = null;
     if (state.tab === 'robot') render();
     readRobotInfo(function (file) {
-      return api('/api/robot/file?ip=' + encodeURIComponent(robot.ip) + '&name=' + file + credentials)
+      return api('/api/robot/file?ip=' + encodeURIComponent(robot.ip) + '&name=' + file + credentials, ROBOT_READ)
         .then(function (b) { return b.content; });
     }).then(function (info) {
       if (state.robot !== robot) return;
@@ -2277,9 +2317,15 @@
     });
   }
 
+  /* A stored read that failed goes back to null (= "reading…") while the
+   * re-read is out: the old error is not the state of this read. Good data
+   * stays on screen until the new copy lands. */
+  function rereading(v) { return v && v.error ? null : v; }
+
   function loadRobotRegisters() {
     var ip = state.robot.ip;
-    api('/api/robot/file?ip=' + encodeURIComponent(ip) + '&name=NUMREG.VA' + ftpQS()).then(function (b) {
+    state.robot.registers = rereading(state.robot.registers);
+    api('/api/robot/file?ip=' + encodeURIComponent(ip) + '&name=NUMREG.VA' + ftpQS(), ROBOT_READ).then(function (b) {
       state.robot.registers = VA.parseNumreg(b.content);
       state.robot.loadedAt = new Date();
       rebuildDerived();
@@ -2292,7 +2338,8 @@
 
   function loadRobotPosregs() {
     var ip = state.robot.ip;
-    api('/api/robot/file?ip=' + encodeURIComponent(ip) + '&name=POSREG.VA' + ftpQS()).then(function (b) {
+    state.robot.posregs = rereading(state.robot.posregs);
+    api('/api/robot/file?ip=' + encodeURIComponent(ip) + '&name=POSREG.VA' + ftpQS(), ROBOT_READ).then(function (b) {
       state.robot.posregs = VA.parsePosreg(b.content);
       rebuildDerived();
       robotDataLoaded();
@@ -2304,7 +2351,8 @@
 
   function loadRobotStrregs() {
     var ip = state.robot.ip;
-    api('/api/robot/file?ip=' + encodeURIComponent(ip) + '&name=STRREG.VA' + ftpQS()).then(function (b) {
+    state.robot.strregs = rereading(state.robot.strregs);
+    api('/api/robot/file?ip=' + encodeURIComponent(ip) + '&name=STRREG.VA' + ftpQS(), ROBOT_READ).then(function (b) {
       state.robot.strregs = VA.parseStrreg(b.content);
       robotDataLoaded();
     }).catch(function (e) {
@@ -2518,10 +2566,11 @@
 
   function loadRobotIO() {
     var ip = state.robot.ip;
+    state.robot.rawIO = rereading(state.robot.rawIO);
     state.robot.ioLoading = true;   // the data sidebar asks once, not on every repaint
     // IOSTATE.DG carries live state + comments in ASCII (DIOCFGSV.IO is binary
     // on many controllers)
-    api('/api/robot/file?ip=' + encodeURIComponent(ip) + '&name=IOSTATE.DG' + ftpQS()).then(function (b) {
+    api('/api/robot/file?ip=' + encodeURIComponent(ip) + '&name=IOSTATE.DG' + ftpQS(), ROBOT_READ).then(function (b) {
       var points = VA.parseIOState(b.content);
       if (!points.length) throw new Error('IOSTATE.DG had no readable points');
       state.robot.ioState = points;
@@ -2530,8 +2579,16 @@
       rebuildDerived();
       state.robot.ioLoading = false;
       robotDataLoaded();
-    }).catch(function () {
-      api('/api/robot/file?ip=' + encodeURIComponent(ip) + '&name=DIOCFGSV.IO' + ftpQS()).then(function (b) {
+    }).catch(function (e) {
+      /* DIOCFGSV.IO stands in for a controller that has no IOSTATE.DG — not
+       * for a bridge that never answered, which would only stall again. */
+      if (e.message === ROBOT_READ_TIMEOUT_TEXT) {
+        state.robot.rawIO = { error: e.message };
+        state.robot.ioLoading = false;
+        robotDataLoaded();
+        return;
+      }
+      api('/api/robot/file?ip=' + encodeURIComponent(ip) + '&name=DIOCFGSV.IO' + ftpQS(), ROBOT_READ).then(function (b) {
         state.robot.ioState = null;
         state.robot.rawIO = VA.rawLines(b.content);
         state.robot.ioComments = VA.parseIOComments(b.content);
@@ -10898,6 +10955,7 @@
     } else if (seg === 'sr') {
       var srs = fromRobot(r0.strregs);
       if (r0.ip && r0.strregs && r0.strregs.error) out.error = r0.strregs.error;
+      else if (r0.ip && !r0.strregs) out.loading = true;
       (srs || []).forEach(function (r) {
         out.rows.push({
           key: 'SR[' + r.index + ']', type: 'SR', index: r.index, row: r,
