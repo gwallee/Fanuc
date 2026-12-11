@@ -8261,7 +8261,14 @@
     var key = [state.library, state.namesRev, name, sig, state.sim ? state.sim.rev : 0, state.sim ? state.sim.refRev || 0 : 0].join('|');
     if (pathCache.key === key && pathCache.text === draft && pathCache.run) return pathCache.run;
     var ps = SK.parseSignals(sig);
-    var run = SK.runPath({ programs: state.programs, entry: name, draft: draft, extern: state.extern, sim: state.sim, signals: ps.signals });
+    // a connected robot's POSREG.VA read may have failed or not landed yet:
+    // the note about missing position registers should say that, not "open a backup"
+    var ex = state.extern;
+    if (state.robot.ip && state.library === state.robot.ip) {
+      var pr = state.robot.posregs;
+      ex = Object.assign({}, ex || {}, { robot: state.robot.ip, posregError: pr && pr.error ? pr.error : null, posregPending: !pr });
+    }
+    var run = SK.runPath({ programs: state.programs, entry: name, draft: draft, extern: ex, sim: state.sim, signals: ps.signals });
     run.bad = ps.bad;
     // where each reference position's output is ON along this run
     run.refs = run.error ? [] : SK.refWatch(run, SK.refLive(SK.refList(state.sim)));

@@ -433,6 +433,15 @@ console.log('\n-- program path --');
   const withF1 = SimKit.runPath({ programs, entry: '_PK_CONV', draft: null, extern, sim, signals: SimKit.parseSignals('F[1]=ON').signals });
   check(withF1.left && withF1.left.line === 3 && !withF1.left.after && !withF1.inputs.some((i) => i.kind === 'F' && i.index === 1),
     'F[1]=ON: line 3 is the jump that left, and F[1] is no longer offered');
+  // on a connected robot the "no position registers" note names the failed or pending read, not a backup
+  const noPr = { registers: extern.registers, posregs: [] };
+  const fromBackup = SimKit.runPath({ programs, entry: '_PK_CONV', draft: null, extern: noPr, sim });
+  const failed = SimKit.runPath({ programs, entry: '_PK_CONV', draft: null, extern: Object.assign({ robot: '10.0.0.9', posregError: 'FTP timed out' }, noPr), sim });
+  const pending = SimKit.runPath({ programs, entry: '_PK_CONV', draft: null, extern: Object.assign({ robot: '10.0.0.9', posregPending: true }, noPr), sim });
+  check(fromBackup.warnings.some((w) => /open POSREG.VA from the same backup/.test(w)), 'no PRs from a backup: SimBot\'s note stands');
+  check(failed.warnings.some((w) => /POSREG.VA could not be read from 10.0.0.9 \(FTP timed out\)/.test(w)) && !failed.warnings.some((w) => /same backup/.test(w)),
+    'no PRs because the robot read failed: the note names the robot and the error');
+  check(pending.warnings.some((w) => /still being read from 10.0.0.9/.test(w)), 'no PRs because the read has not landed: the note says so');
 
   const sg = SimKit.parseSignals('DI[17]=ON DI[71]=ON DO[201]=ON').signals;
   let t0 = process.hrtime.bigint();

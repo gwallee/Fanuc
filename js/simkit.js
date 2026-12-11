@@ -791,6 +791,17 @@
       return { error: 'The run failed: ' + (e && e.message || e) };
     }
     if (!(sim && sim.frames)) notes.unshift('No FRAME.DG: every frame is zero, so only moves in UF0/UT0 are placed correctly.');
+    // SimBot's note assumes a backup; on a connected robot the registers come
+    // from a read that can fail or still be on its way, and that is the fix
+    var ex = o.extern || {};
+    if (ex.robot && (ex.posregError || ex.posregPending)) {
+      plan.warnings = plan.warnings.map(function (w) {
+        if (!/targets position registers, but none are loaded/.test(w)) return w;
+        return ex.posregError
+          ? 'POSREG.VA could not be read from ' + ex.robot + ' (' + ex.posregError + '), so its moves to PR[] are not drawn. Refresh on Registers & I/O, then press Enter in "Run with".'
+          : 'POSREG.VA is still being read from ' + ex.robot + ', so its moves to PR[] are not drawn yet. Press Enter in "Run with" once it lands.';
+      });
+    }
     var env = plan.env, unread = function (s) { return s ? Array.from(s).sort(function (a, b) { return a - b; }) : []; };
     // every input the program and its callees might read (a static scan, so
     // it lists branches this run never took): the ones not set in "Run with",
