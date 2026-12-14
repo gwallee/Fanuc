@@ -444,8 +444,11 @@ async function handleApi(req, res, u) {
     const name = cleanLabel(payload.name, 32) || await robotName(t.host);
     const all = readRobots();
     const prev = all.find((r) => r.ip === t.ip) || null;
+    /* An entry keeps its place in the list (the user orders it; connecting
+     * must not shuffle it); a new one goes on the end. */
+    const at = prev ? all.indexOf(prev) : all.length;
     const list = all.filter((r) => r.ip !== t.ip);
-    list.unshift({
+    list.splice(at, 0, {
       ip: t.ip,
       name: name,
       ftpUser: cleanLabel(payload.ftpUser, 32),   // never the password
@@ -499,6 +502,25 @@ async function handleApi(req, res, u) {
       list.unshift({ ip: String(ip), name: null, ftpUser: null, folder: null, namePrefix: false, lastSeen: null });
     }
     if (!writeRobots(list)) return fail(res, 500, 'could not save ' + ROBOTS_FILE);
+    return json(res, 200, { robots: readRobots() });
+  }
+
+  /* The order of the saved list, as the user dragged it. Only a permutation:
+   * entries are never added, dropped or edited here, and any the caller did
+   * not name (another device added one meanwhile) keep their order at the end. */
+  if (u.pathname === '/api/robots/order' && req.method === 'POST') {
+    let payload;
+    try { payload = JSON.parse(await readBody(req)); } catch (e) { return fail(res, 400, 'invalid JSON body'); }
+    if (!payload || !Array.isArray(payload.ips)) return fail(res, 400, 'missing ips');
+    const list = readRobots();
+    const want = payload.ips.map(String);
+    const sorted = [];
+    want.forEach((ip) => {
+      const hit = list.find((r) => r.ip === ip);
+      if (hit && sorted.indexOf(hit) === -1) sorted.push(hit);
+    });
+    list.forEach((r) => { if (sorted.indexOf(r) === -1) sorted.push(r); });
+    if (!writeRobots(sorted)) return fail(res, 500, 'could not save ' + ROBOTS_FILE);
     return json(res, 200, { robots: readRobots() });
   }
 

@@ -797,6 +797,24 @@ async function simbotTests() {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ from: '10.9.9.9', to: '10.9.9.10' })
       });
       check(nope.status === 404, 'and so is moving a robot that is not saved');
+
+      /* The user's order: dragged, kept across reconnects, never lossy. */
+      for (const n of [1, 2, 3]) await pfPost('/api/robots/remember', { ip: '10.7.7.' + n, name: 'R' + n });
+      let ord = await pfPost('/api/robots/remember', { ip: '10.7.7.9', name: 'NEW' });
+      check(ord.robots[ord.robots.length - 1].ip === '10.7.7.9', 'a new robot goes on the end of the list');
+      const ips = ord.robots.map((r) => r.ip);
+      const want = ['10.7.7.3'].concat(ips.filter((x) => x !== '10.7.7.3'));
+      ord = await pfPost('/api/robots/order', { ips: want });
+      check(JSON.stringify(ord.robots.map((r) => r.ip)) === JSON.stringify(want), 'the order is saved as given');
+      ord = await pfPost('/api/robots/remember', { ip: '10.7.7.2', name: 'R2' });
+      check(JSON.stringify(ord.robots.map((r) => r.ip)) === JSON.stringify(want), 'connecting to a robot does not move it');
+      ord = await pfPost('/api/robots/order', { ips: ['10.7.7.1', '10.7.7.1', '9.9.9.9'] });
+      check(ord.robots.length === want.length && ord.robots[0].ip === '10.7.7.1' && new Set(ord.robots.map((r) => r.ip)).size === want.length,
+        'an order that repeats, or names a stranger, adds and drops nothing');
+      const badOrd = await fetch(pfBase + '/api/robots/order', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ips: 'x' })
+      });
+      check(badOrd.status === 400, 'an order that is not a list is refused');
     } finally {
       pfSrv.kill();
       try { fs.rmSync(pfState, { recursive: true, force: true }); } catch (e) { /* temp dir */ }

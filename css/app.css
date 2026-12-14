@@ -1126,9 +1126,13 @@ tr:last-child td { border-bottom: none; }
   vertical-align: middle;
 }
 /* The tick and the dot hug the name — they read as one unit per robot. */
-.sr-table td:nth-child(-n+2), .sr-table th:nth-child(-n+2) { padding-right: 4px; padding-left: 2px; }
+.sr-table td:nth-child(-n+3), .sr-table th:nth-child(-n+3) { padding-right: 4px; padding-left: 2px; }
 .sr-table tbody tr:hover td { background: var(--panel-2); }
 .sr-table tr.current td { background: var(--accent-bg); }
+.sr-grip { cursor: grab; color: var(--faint); user-select: none; letter-spacing: -2px; padding: 0 2px; }
+.sr-grip:hover, .sr-grip:focus { color: var(--ink); outline: none; }
+.sr-table tr.drop-before td { box-shadow: inset 0 2px 0 var(--accent); }
+.sr-table tr.drop-after td { box-shadow: inset 0 -2px 0 var(--accent); }
 .sr-table .seq-hide { visibility: hidden; }
 .sr-table tr:hover .seq-hide { visibility: visible; }
 .sr-table .bp-result { margin-left: 0; }

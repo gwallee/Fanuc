@@ -1886,6 +1886,30 @@
     }).catch(function (e) { toast('Could not change the address: ' + e.message); });
   }
 
+  /* The saved list's order, kept by the bridge. Shown at once and put right
+   * from the bridge's answer; `focusIp` gets its grip focused again so a
+   * keyboard user can keep moving the same row. */
+  var srDrag = null;
+  function reorderRobots(ips, focusIp) {
+    var by = {};
+    state.knownRobots.forEach(function (r) { by[r.ip] = r; });
+    state.knownRobots = ips.map(function (ip) { return by[ip]; }).filter(Boolean);
+    render();
+    refocusGrip(focusIp);
+    postJSON('/api/robots/order', { ips: ips }).then(function (b) {
+      state.knownRobots = b.robots || state.knownRobots;
+      render();
+      refocusGrip(focusIp);
+    }).catch(function (e) { toast('Could not save the order: ' + e.message); loadKnownRobots(false); });
+  }
+  function refocusGrip(ip) {
+    var rows = document.querySelectorAll('.sr-table tbody tr');
+    for (var i = 0; i < rows.length; i++) {
+      var ipEl = rows[i].querySelector('.sr-ip');
+      if (ipEl && ipEl.textContent === ip) { var g = rows[i].querySelector('.sr-grip'); if (g && document.activeElement !== g && document.activeElement === document.body) g.focus(); return; }
+    }
+  }
+
   function forgetRobot(ip) {
     postJSON('/api/robots/forget', { ip: ip }).then(function (b) {
       state.knownRobots = b.robots || [];
@@ -10091,6 +10115,7 @@
      * the page. */
     var table = h('table', { class: 'sr-table' });
     table.appendChild(h('thead', {}, [h('tr', {}, [
+      h('th', {}),
       h('th', { text: '✓', title: 'Ticked robots are included in the full-backup sweep' }),
       h('th', {}),
       h('th', { text: 'Robot' }),
@@ -10187,7 +10212,32 @@
        * whole column for a timestamp nobody scans was width the folder
        * paths wanted. */
       var seen = lastSeenText(r.lastSeen);
-      tbody.appendChild(h('tr', { class: r.ip === state.robot.ip ? 'current' : '' }, [
+      /* The grip: drag a row by it to reorder the list, or Alt+↑/↓ on it.
+       * The order is the bridge's, so every device sees the same one. */
+      var grip = h('span', {
+        class: 'sr-grip', text: '⋮⋮', tabindex: '0', draggable: running ? 'false' : 'true',
+        title: 'Drag to reorder (or Alt+↑ / Alt+↓)'
+      });
+      grip.addEventListener('dragstart', function (e) {
+        srDrag = r.ip;
+        e.dataTransfer.effectAllowed = 'move';
+        try { e.dataTransfer.setData('text/plain', r.ip); } catch (x) { /* some browsers insist */ }
+        if (e.dataTransfer.setDragImage && grip.closest('tr')) e.dataTransfer.setDragImage(grip.closest('tr'), 10, 10);
+      });
+      grip.addEventListener('dragend', function () {
+        srDrag = null;
+        tbody.querySelectorAll('.drop-before,.drop-after').forEach(function (el) { el.classList.remove('drop-before', 'drop-after'); });
+      });
+      grip.addEventListener('keydown', function (e) {
+        if (!e.altKey || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') || running) return;
+        e.preventDefault();
+        var ips = state.knownRobots.map(function (x) { return x.ip; }), i = ips.indexOf(r.ip), j = i + (e.key === 'ArrowUp' ? -1 : 1);
+        if (j < 0 || j >= ips.length) return;
+        ips.splice(i, 1); ips.splice(j, 0, r.ip);
+        reorderRobots(ips, r.ip);
+      });
+      var tr = h('tr', { class: r.ip === state.robot.ip ? 'current' : '' }, [
+        h('td', {}, [grip]),
         h('td', {}, [cb]),
         h('td', {}, [h('span', {
           class: 'sr-dot ' + st,
@@ -10213,7 +10263,27 @@
           title: 'Forget ' + label,
           onclick: function () { forgetRobot(r.ip); }
         })])
-      ]));
+      ]);
+      /* drop target: the half of the row the pointer is over says whether the
+       * dragged robot lands before or after it */
+      tr.addEventListener('dragover', function (e) {
+        if (!srDrag || srDrag === r.ip) return;
+        e.preventDefault();
+        var rc = tr.getBoundingClientRect(), after = e.clientY > rc.top + rc.height / 2;
+        tr.classList.toggle('drop-after', after);
+        tr.classList.toggle('drop-before', !after);
+      });
+      tr.addEventListener('dragleave', function () { tr.classList.remove('drop-before', 'drop-after'); });
+      tr.addEventListener('drop', function (e) {
+        if (!srDrag || srDrag === r.ip) return;
+        e.preventDefault();
+        var rc = tr.getBoundingClientRect(), after = e.clientY > rc.top + rc.height / 2;
+        var ips = state.knownRobots.map(function (x) { return x.ip; }).filter(function (x) { return x !== srDrag; });
+        ips.splice(ips.indexOf(r.ip) + (after ? 1 : 0), 0, srDrag);
+        srDrag = null;
+        reorderRobots(ips, null);
+      });
+      tbody.appendChild(tr);
     });
     table.appendChild(tbody);
     wrap.appendChild(h('div', { class: 'sr-scroll' }, [table]));
