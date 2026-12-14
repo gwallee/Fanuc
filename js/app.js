@@ -10632,14 +10632,25 @@
     if (!state.server || !ip || L.busy) return;
     L.busy = true;
     var t0 = Date.now();
-    Promise.all([
-      liveFile(ip, 'PRGSTATE.DG'),
-      liveFile(ip, 'ERRALL.LS').catch(function (e) { return { error: e.message }; }),
+    /* One at a time, like the ABOT dashboard: the controller's web server
+     * answers one request at a time, so four at once queue inside it (timed:
+     * 7-13 s together against ~7 s back to back, one even falling to FTP),
+     * and a poll slower than the interval is skipped as busy. */
+    var soft = function (name) { return liveFile(ip, name).catch(function (e) { return { error: e.message }; }); };
+    var r = [];
+    liveFile(ip, 'PRGSTATE.DG').then(function (b) {
+      r[0] = b;
+      return soft('ERRALL.LS');
+    }).then(function (b) {
+      r[1] = b;
       // where the arm is, for the wireframe; its absence costs the Live tab nothing else
-      SK ? liveFile(ip, 'CURPOS.DG').catch(function (e) { return { error: e.message }; }) : Promise.resolve(null),
+      return SK ? soft('CURPOS.DG') : null;
+    }).then(function (b) {
+      r[2] = b;
       // and which DOs it drives, to set beside what the reference positions predict (only when they are known)
-      SK && state.sim && state.sim.lib === ip && state.sim.refpos && state.sim.refpos.length ? liveFile(ip, 'IOSTATE.DG').catch(function (e) { return { error: e.message }; }) : Promise.resolve(null)
-    ]).then(function (r) {
+      return SK && state.sim && state.sim.lib === ip && state.sim.refpos && state.sim.refpos.length ? soft('IOSTATE.DG') : null;
+    }).then(function (b) {
+      r[3] = b;
       if (ip !== state.robot.ip) return;
       var ps = VA.parsePrgState(r[0].content);
       L.data = { ip: ip, at: Date.now(), ms: Date.now() - t0, via: r[0].via, ps: ps,
@@ -10651,7 +10662,9 @@
         var at = VA.taskPosition(t);
         if (at.live && at.type !== 'PC' && /^[A-Za-z0-9_-]{1,36}$/.test(at.program || '')) want[at.program.toUpperCase()] = 1;
       });
-      return Promise.all(Object.keys(want).map(function (n) { return liveListing(ip, n); }));
+      return Object.keys(want).reduce(function (p, n) {
+        return p.then(function () { return liveListing(ip, n); });
+      }, Promise.resolve());
     }).catch(function (e) {
       if (ip !== state.robot.ip) return;
       var prev = L.data && (L.data.error ? L.data.prev : L.data);
