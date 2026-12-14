@@ -10616,8 +10616,15 @@
     }, state.liveEvery) : 0;
   }
 
+  /* A poll that never answers must not wedge the loop: with no deadline the
+   * request hangs, L.busy stays true, and every later tick (and Refresh) is
+   * skipped until the page is reloaded. Past this the read fails, the error
+   * shows, and the next tick tries again. */
+  var LIVE_READ_TIMEOUT_MS = 20000;
+
   function liveFile(ip, name) {
-    return api('/api/robot/file?ip=' + encodeURIComponent(ip) + '&name=' + encodeURIComponent(name) + ftpQS());
+    return api('/api/robot/file?ip=' + encodeURIComponent(ip) + '&name=' + encodeURIComponent(name) + ftpQS(),
+      { timeoutMs: LIVE_READ_TIMEOUT_MS });
   }
 
   function liveRead() {
