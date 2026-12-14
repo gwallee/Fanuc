@@ -11926,6 +11926,8 @@
 
     var buildTag = document.getElementById('build-tag');
     if (buildTag && window.FANUC_STUDIO_BUILD) buildTag.textContent = window.FANUC_STUDIO_BUILD;
+    // the window / tab title carries it too, so it shows with the header scrolled or narrow
+    if (window.FANUC_STUDIO_BUILD) document.title = 'FANUC TP Program Studio · ' + window.FANUC_STUDIO_BUILD;
 
     document.getElementById('btn-theme').addEventListener('click', function () {
       state.theme = THEME_ORDER[(THEME_ORDER.indexOf(state.theme) + 1) % THEME_ORDER.length];
