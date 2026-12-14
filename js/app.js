@@ -10601,6 +10601,7 @@
    * dashboard's /debug robot panel. */
   var LIVE_EVERY = [[5000, 'every 5 s'], [15000, 'every 15 s'], [60000, 'every minute'], [0, 'paused']];
   var LIVE_LISTING_TTL = 120000;   // a listing changes only when someone edits it
+  var LIVE_SLOW_EVERY = 15000;     // CURPOS.DG / IOSTATE.DG, between task-table polls
   var LIVE_CONTEXT = 12;           // program lines either side of the cursor
   var liveTimer = 0;
 
@@ -10627,7 +10628,7 @@
       { timeoutMs: LIVE_READ_TIMEOUT_MS });
   }
 
-  function liveRead() {
+  function liveRead(force) {
     var L = liveState(), ip = state.robot.ip;
     if (!state.server || !ip || L.busy) return;
     L.busy = true;
@@ -10638,21 +10639,28 @@
      * and a poll slower than the interval is skipped as busy. */
     var soft = function (name) { return liveFile(ip, name).catch(function (e) { return { error: e.message }; }); };
     var r = [];
+    /* The arm and the DOs need watching less than the task table, and each
+     * costs a controller read (~1-2 s): re-read them every LIVE_SLOW_EVERY,
+     * or at once on Refresh; in between the last read stands. */
+    var wantIo = !!(SK && state.sim && state.sim.lib === ip && state.sim.refpos && state.sim.refpos.length);
+    var slow = L.slow && L.slow.ip === ip ? L.slow : null;
+    var slowDue = force === true || !slow || Date.now() - slow.at >= LIVE_SLOW_EVERY || (wantIo && !slow.io);
     liveFile(ip, 'PRGSTATE.DG').then(function (b) {
       r[0] = b;
       return soft('ERRALL.LS');
     }).then(function (b) {
       r[1] = b;
       // where the arm is, for the wireframe; its absence costs the Live tab nothing else
-      return SK ? soft('CURPOS.DG') : null;
+      return slowDue ? (SK ? soft('CURPOS.DG') : null) : slow.cur;
     }).then(function (b) {
       r[2] = b;
       // and which DOs it drives, to set beside what the reference positions predict (only when they are known)
-      return SK && state.sim && state.sim.lib === ip && state.sim.refpos && state.sim.refpos.length ? soft('IOSTATE.DG') : null;
+      return slowDue ? (wantIo ? soft('IOSTATE.DG') : null) : slow.io;
     }).then(function (b) {
       r[3] = b;
       if (ip !== state.robot.ip) return;
       var ps = VA.parsePrgState(r[0].content);
+      if (slowDue) L.slow = { ip: ip, at: Date.now(), cur: r[2], io: r[3] };
       L.data = { ip: ip, at: Date.now(), ms: Date.now() - t0, via: r[0].via, ps: ps,
         errs: r[1].error ? { error: r[1].error } : VA.parseErrall(r[1].content),
         cur: !r[2] ? null : r[2].error ? { error: r[2].error } : (SK.parseCurpos(r[2].content) || { error: 'CURPOS.DG did not parse' }),
@@ -10710,7 +10718,7 @@
       if (state.liveEvery) liveRead();
     });
     bar.appendChild(sel);
-    bar.appendChild(h('button', { class: 'btn subtle', text: 'Refresh', onclick: liveRead }));
+    bar.appendChild(h('button', { class: 'btn subtle', text: 'Refresh', onclick: function () { liveRead(true); } }));
     pane.appendChild(bar);
     if (!state.server || !state.robot.ip) {
       pane.appendChild(h('p', { class: 'muted', text: state.server
