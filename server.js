@@ -502,6 +502,27 @@ async function handleApi(req, res, u) {
     return json(res, 200, { robots: readRobots() });
   }
 
+  /* A saved robot that moved to another address (re-IPed, new subnet): the
+   * same entry — name, folder, prefix, FTP user — under the new address.
+   * Not a forget + remember, which would lose the folder and the prefix. */
+  if (u.pathname === '/api/robots/readdress' && req.method === 'POST') {
+    let payload;
+    try { payload = JSON.parse(await readBody(req)); } catch (e) { return fail(res, 400, 'invalid JSON body'); }
+    const from = payload && payload.from, to = payload && payload.to;
+    if (!from) return fail(res, 400, 'missing from');
+    if (!to || !ROBOT_HOST.test(String(to).split(':')[0])) return fail(res, 400, 'missing or invalid new address');
+    const t = parseTarget(to);
+    const list = readRobots();
+    const hit = list.find((r) => r.ip === String(from));
+    if (!hit) return fail(res, 404, String(from) + ' is not a saved robot');
+    if (t.ip === hit.ip) return json(res, 200, { robots: list, ip: t.ip });
+    if (list.some((r) => r.ip === t.ip)) return fail(res, 409, t.ip + ' is already saved' + (list.find((r) => r.ip === t.ip).name ? ' as ' + list.find((r) => r.ip === t.ip).name : ''));
+    hit.ip = t.ip;
+    hit.lastSeen = null;   // not seen at the new address yet
+    if (!writeRobots(list)) return fail(res, 500, 'could not save ' + ROBOTS_FILE);
+    return json(res, 200, { robots: readRobots(), ip: t.ip });
+  }
+
   if (u.pathname === '/api/robots/forget' && req.method === 'POST') {
     let payload;
     try { payload = JSON.parse(await readBody(req)); } catch (e) { return fail(res, 400, 'invalid JSON body'); }

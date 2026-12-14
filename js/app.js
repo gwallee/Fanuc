@@ -1029,6 +1029,13 @@
     var next = BACKUP_PREFIX + String(name || '').replace(/[\\/]+/g, ' ').trim();
     if (!isBackupLib(id) || next === BACKUP_PREFIX || next === id) return id;
     if (listLibraries().indexOf(next) !== -1) { toast('There is already a ' + libLabel(next) + ' library.'); return id; }
+    moveLibKeys(id, next);
+    return next;
+  }
+
+  /* Every stored key of one library under a new id, and the live state that
+   * points at it. */
+  function moveLibKeys(id, next) {
     try {
       var progs = localStorage.getItem(libStoreKey(id));
       var view = localStorage.getItem(viewKey(id));
@@ -1053,7 +1060,6 @@
       if (state.dirExtern && state.dirExtern.lib === id) state.dirExtern.lib = next;
       persist();
     }
-    return next;
   }
 
   /* Forget a backup library outright: its programs only ever came from a
@@ -1858,6 +1864,26 @@
         state.robotProbe[ip] = 'up';
         if (state.tab === 'robot') render();
       }).catch(function () { /* remembering is a convenience — never block on it */ });
+  }
+
+  /* A saved robot that moved to another address. The bridge keeps the entry
+   * (name, folder, prefix, FTP user); this moves what the browser keyed by
+   * the old address — the program library, sim data, backup tick, probe. */
+  function readdressRobot(from) {
+    var hit = state.knownRobots.filter(function (r) { return r.ip === from; })[0];
+    var raw = prompt('New address for ' + (hit && hit.name || from) + ' (now ' + from + '):', from);
+    var to = raw == null ? '' : raw.trim();
+    if (!to || to === from) return;
+    postJSON('/api/robots/readdress', { from: from, to: to }).then(function (b) {
+      var ip = b.ip || to;
+      state.knownRobots = b.robots || state.knownRobots;
+      if (listLibraries().indexOf(from) !== -1 && listLibraries().indexOf(ip) === -1) moveLibKeys(from, ip);
+      if (state.backupPick[from] !== undefined) { state.backupPick[ip] = state.backupPick[from]; delete state.backupPick[from]; }
+      delete state.robotProbe[from];
+      savePrefs();
+      toast((hit && hit.name || from) + ' is now ' + ip + (state.robot.ip === from ? ' — reconnect to use it' : ''));
+      probeKnownRobots();
+    }).catch(function (e) { toast('Could not change the address: ' + e.message); });
   }
 
   function forgetRobot(ip) {
@@ -10173,7 +10199,11 @@
           title: 'Connect to ' + r.ip,
           onclick: function () { seedCreds(); connectRobot(r.ip); }
         })]),
-        h('td', {}, [h('span', { class: 'sr-ip mono', text: r.ip })]),
+        h('td', {}, [h('span', {
+          class: 'sr-ip mono sr-ip-edit', text: r.ip, tabindex: '0', role: 'button',
+          title: 'Click to change ' + label + '’s address — its folder, prefix and library come with it',
+          onclick: function () { if (!running) readdressRobot(r.ip); }
+        })]),
         h('td', {}, [folderBtn]),
         h('td', {}, [prefixBtn]),
         h('td', { class: 'sr-actions' }, [impBtn, quickBtn]),

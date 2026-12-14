@@ -778,6 +778,25 @@ async function simbotTests() {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ip: 'not an ip', prefix: false })
       });
       check(refused.status === 400, 'a call without a real address is refused');
+
+      /* A robot that moved: same entry, new address, nothing else lost. */
+      const ra = await pfPost('/api/robots/folder', { ip: ROBOT, folder: pfDest });
+      check((ra.robots || []).some((r) => r.ip === ROBOT && r.folder), 'setup: the robot has a folder');
+      await pfPost('/api/robots/prefix', { ip: ROBOT, prefix: false });
+      const moved = await pfPost('/api/robots/readdress', { from: ROBOT, to: '10.254.104.102' });
+      const mrow = (moved.robots || []).filter((r) => r.ip === '10.254.104.102')[0];
+      check(moved.ip === '10.254.104.102' && mrow && mrow.name === 'CELL4' && mrow.folder === path.resolve(pfDest) && mrow.namePrefix === false,
+        're-addressing keeps the name, folder and prefix choice');
+      check(!(moved.robots || []).some((r) => r.ip === ROBOT), 'and the old address is gone, not duplicated');
+      await pfPost('/api/robots/remember', { ip: ROBOT, name: 'OTHER' });
+      const clash = await fetch(pfBase + '/api/robots/readdress', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ from: ROBOT, to: '10.254.104.102' })
+      });
+      check(clash.status === 409, 'moving onto an address that is already saved is refused');
+      const nope = await fetch(pfBase + '/api/robots/readdress', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ from: '10.9.9.9', to: '10.9.9.10' })
+      });
+      check(nope.status === 404, 'and so is moving a robot that is not saved');
     } finally {
       pfSrv.kill();
       try { fs.rmSync(pfState, { recursive: true, force: true }); } catch (e) { /* temp dir */ }
