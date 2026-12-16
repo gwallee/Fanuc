@@ -9219,11 +9219,11 @@
     var x = state.xref;
     pane.appendChild(h('div', { class: 'code-toolbar' }, [
       h('span', { class: 'title', text: 'Library cross-reference' }),
-      h('span', { class: 'muted', text: 'across all ' + Object.keys(state.programs).length + ' programs — expand an item to see every read/write and click to jump' })
+      h('span', { class: 'muted', text: 'across all ' + Object.keys(state.programs).length + ' programs — expand an item to see every read/write or call and click to jump' })
     ]));
 
     var bar = h('div', { class: 'search-bar' });
-    var fIn = h('input', { type: 'search', placeholder: 'Filter… e.g. R[10], DO, pallet, gripper' });
+    var fIn = h('input', { type: 'search', placeholder: 'Filter… e.g. R[10], DO, pallet, _MAIN' });
     fIn.value = state.xrefFilter || '';
     bar.appendChild(fIn);
     bar.appendChild(h('button', {
@@ -9240,7 +9240,7 @@
       savePrefs();
       draw();
     });
-    bar.appendChild(h('label', { title: 'Registers, PRs and I/O points that no program in the library reads or writes' }, [
+    bar.appendChild(h('label', { title: 'Programs nothing in the library calls, and registers, PRs and I/O points no program reads or writes' }, [
       unusedCb, document.createTextNode(' Show unused')
     ]));
     pane.appendChild(bar);
@@ -9292,6 +9292,27 @@
       return Object.keys(byNum).map(Number).sort(function (a, b) { return a - b; }).map(function (n) { return byNum[n]; });
     }
 
+    // Programs section: who calls what. Follows the sidebar's "Show all":
+    // controller furniture is left out unless one of the shop's own calls it.
+    function programEntries() {
+      var px = A.buildProgramXref(state.programs, state.graph);
+      return Object.keys(px).sort().filter(function (n) {
+        return state.showAllProgs || isOwnProgram(n) ||
+          px[n].refs.some(function (r) { return isOwnProgram(r.prog); });
+      }).map(function (n) {
+        return { key: n, label: px[n].label, refs: px[n].refs, program: true, missing: !px[n].inLibrary };
+      });
+    }
+
+    function callChip(r) {
+      return h('span', {
+        class: 'chip read',
+        text: r.prog + ':' + r.line + (r.kind === 'RUN' ? ' RUN' : ''),
+        title: r.kind + ' at ' + r.prog + ' line ' + r.line,
+        onclick: function () { gotoLine(r.prog, r.line); }
+      });
+    }
+
     function draw() {
       state.xrefFilter = fIn.value;
       var q = fIn.value.trim().toLowerCase();
@@ -9299,6 +9320,7 @@
       var haveValues = !!(state.extern && state.extern.registers && state.extern.registers.length);
       var havePRValues = !!(state.extern && state.extern.posregs && state.extern.posregs.length);
       var sections = [
+        ['Programs', programEntries(), 'progs'],
         ['Registers R[n]' + (haveValues ? ' — all controller registers, with values' : ''), registerEntries(), 'regs'],
         ['Position registers PR[n]' + (havePRValues ? ' — with controller values' : ''), posregEntries(), 'prs'],
         ['I/O points', Object.keys(x.io).sort(function (a, b) {
@@ -9333,6 +9355,7 @@
           var open = !!state.xrefOpen[e.key];
           var reads = 0, writes = 0;
           e.refs.forEach(function (r) { if (r.write) writes++; else reads++; });
+          if (e.program) { reads = 0; writes = 0; }
           var item = h('div', { class: 'xref-item' + (open ? ' open' : '') });
           var head = h('button', { class: 'xi-head' }, [
             h('span', { class: 'xi-caret', text: open ? '▾' : '▸' }),
@@ -9340,7 +9363,9 @@
             e.value !== undefined ? h('span', { class: 'xi-value mono', text: '= ' + e.value }) : null,
             h('span', { class: 'xi-label', text: e.label || '' }),
             h('span', { style: 'flex:1' }),
-            (!e.refs.length) ? h('span', { class: 'muted', text: 'unused' }) : null,
+            e.missing ? h('span', { class: 'chip write', text: 'not in library' }) : null,
+            (!e.refs.length) ? h('span', { class: 'muted', text: e.program ? 'not called' : 'unused' }) : null,
+            e.program && e.refs.length ? h('span', { class: 'chip read', text: e.refs.length + ' call' + (e.refs.length > 1 ? 's' : '') }) : null,
             reads ? h('span', { class: 'chip read', text: reads + ' read' + (reads > 1 ? 's' : '') }) : null,
             writes ? h('span', { class: 'chip write', text: writes + ' write' + (writes > 1 ? 's' : '') }) : null
           ]);
@@ -9352,7 +9377,11 @@
           item.appendChild(head);
           if (open) {
             var body = h('div', { class: 'xi-body' });
-            e.refs.forEach(function (r) { body.appendChild(chip(r, r.write ? 'write' : 'read')); });
+            if (e.program && !e.missing) body.appendChild(h('span', {
+              class: 'chip more', text: 'Open', title: 'Open ' + e.key,
+              onclick: function () { gotoLine(e.key, 1); }
+            }));
+            e.refs.forEach(function (r) { body.appendChild(e.program ? callChip(r) : chip(r, r.write ? 'write' : 'read')); });
             item.appendChild(body);
           }
           wrap.appendChild(item);

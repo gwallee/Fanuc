@@ -226,6 +226,24 @@
     return x;
   }
 
+  /* Every program in the library plus every one it calls but does not hold,
+   * with each call site: { NAME: { label, inLibrary, refs: [{prog, line, kind}] } }.
+   * graph.calledBy names the callers only; this keeps the lines. */
+  function buildProgramXref(programs, graph) {
+    var x = {};
+    Object.keys(programs).forEach(function (name) {
+      var attrs = programs[name].parsed.attrs || {};
+      x[name] = { label: attrs.COMMENT || null, inLibrary: true, refs: [] };
+    });
+    Object.keys(graph.calls).forEach(function (name) {
+      graph.calls[name].forEach(function (c) {
+        if (!x[c.target]) x[c.target] = { label: null, inLibrary: false, refs: [] };
+        x[c.target].refs.push({ prog: name, line: c.line, kind: c.kind });
+      });
+    });
+    return x;
+  }
+
   function mergeNumMap(dst, src, progName) {
     Object.keys(src).forEach(function (n) {
       if (!dst[n]) dst[n] = { label: src[n].label, refs: [] };
@@ -301,6 +319,7 @@
     analyzeProgram: analyzeProgram,
     buildCallGraph: buildCallGraph,
     buildGlobalXref: buildGlobalXref,
+    buildProgramXref: buildProgramXref,
     indirectWrites: indirectWrites,
     roots: roots
   };

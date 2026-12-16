@@ -157,6 +157,13 @@ check(byRule('unlabeled-register').some(f => f.message.startsWith('R[50]')), 'wa
 check(!byRule('unlabeled-register').some(f => f.message.startsWith('R[60]')),
   'commented-out !R[60] is NOT reported (comment lines ignored)');
 check(byRule('unlabeled-io').some(f => f.message.startsWith('DO[999]')), 'warn: DO[999] used without an I/O comment');
+{
+  const px = A.buildProgramXref(lib2, g2);
+  check(px.PICK.inLibrary && px.PICK.refs.some(r => r.prog === 'MAIN' && r.line === 19 && r.kind === 'CALL'), 'program xref: PICK called at MAIN:19');
+  check(px.GRIPPER.refs.length > new Set(px.GRIPPER.refs.map(r => r.prog)).size, 'program xref: every call site kept, not one per caller');
+  check(px.MAIN.inLibrary && px.MAIN.refs.length === 0, 'program xref: MAIN listed with no callers');
+  check(!px.NOWHERE.inLibrary && px.NOWHERE.refs[0].prog === 'BAD' && px.NOWHERE.refs[0].line === 7, 'program xref: missing NOWHERE listed with its call site');
+}
 check(byRule('call-missing-program').some(f => f.message.includes('NOWHERE')), 'warn: CALL NOWHERE not in library');
 // A missing callee only the controller's own programs call is marked, so the
 // page can leave it out: SV_ADJST (a FANUC macro in testdata) calls ACSET,
