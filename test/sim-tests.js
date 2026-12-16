@@ -139,6 +139,17 @@ const jnt = (j) => g({ rep: 'joint', coords: { J1: { value: j[0] }, J2: { value:
 const lim = SimKit.verdict(jnt([0, -95, 0, 0, 0, 0]), sim, st);
 check(lim.status === 'limit' && lim.over.length === 1 && lim.over[0].axis === 1 && Math.abs(lim.over[0].by - 5) < 1e-9, 'J2 at -95 is 5 deg past its limit');
 check(SimKit.verdict(jnt([0, -45, 30, 0, -30, 0]), sim, st).status === 'ok', 'a home pose is fine');
+{
+  // an arm with a J2/J3 interference limit: both axes inside their own travel, the pair past it
+  const s23 = Object.assign({}, sim, { rev: 1, spec: Object.assign({}, sim.spec, { j23: [-70, 70] }) });
+  const st23 = SimKit.use(s23), v23 = SimKit.verdict(jnt([0, 60, 30, 0, 0, 0]), s23, st23), d23 = SimKit.describe(v23);
+  check(v23.status === 'limit' && v23.over.length === 1 && v23.over[0].pair && Math.abs(v23.over[0].by - 20) < 1e-9, 'J2 60 + J3 30 is 20 deg past a -70..70 J2/J3 limit');
+  check(d23.text === 'J2+J3 +20.0° past' && /J2\+J3 90\.0 \(-70\.\.70/.test(d23.title), 'and it says so: ' + d23.title);
+  const seg = SimKit.describeSegment({ plan: { segments: [{ program: 'A', lineNo: 1, type: 'J', label: 'P[1]', limitHits: ['J5', 'J2/J3'] }] } }, 0);
+  check(/^J5 is past its travel limit, and J2 and J3 together/.test(seg.flags[0]), 'a move names every limit it breaks: ' + seg.flags[0]);
+  st = SimKit.use(sim);
+  check(SimKit.verdict(jnt([0, 60, 30, 0, 0, 0]), sim, st).status === 'ok', 'the same pose is fine on an arm without one');
+}
 // a Cartesian point taken from FK, in the configuration FK is in: ok; the other wrist: still reachable
 const j0 = [20, -30, 20, 10, 40, 5];
 const wp = Sim.poseToWpr(Sim.fk(j0, null));

@@ -86,7 +86,8 @@
    * line holding one of those names is kept; an array is found by its header
    * line and read from the rows under it, so those come with it. The sim
    * tests hold this to giving the same answer as the whole file. */
-  var SYMOTN_NAMES = ['$SCR_GRP[1].$ROBOT_NAME', '$SCR_GRP[1].$ROBOT_MODEL', '$MRR_GRP[1].$PAYLOAD', '$GROUP[1].$PAYLOAD', '$PARAM_GROUP[1].$SPEEDLIM', '$PARAM_GROUP[1].$ROTSPEEDLIM'];
+  var SYMOTN_NAMES = ['$SCR_GRP[1].$ROBOT_NAME', '$SCR_GRP[1].$ROBOT_MODEL', '$MRR_GRP[1].$PAYLOAD', '$GROUP[1].$PAYLOAD', '$PARAM_GROUP[1].$SPEEDLIM', '$PARAM_GROUP[1].$ROTSPEEDLIM',
+    '$PARAM2_GRP[1].$J23LWLIM_DF', '$PARAM2_GRP[1].$J23UPLIM_DF', '$MRR2_GRP[1].$J23LWLIM_DF', '$MRR2_GRP[1].$J23UPLIM_DF'];
   var SYMOTN_ROBOT = /\$SCR_GRP\[\d+\]\.\$ROBOT_NAME/;
   var SYMOTN_ARRAY = /\$(?:LOWERLIMS|UPPERLIMS|LOWERLIMSDF|UPPERLIMSDF)\s+ARRAY\[\d+\]|(?:PARAM_GROUP|MRR_GRP)\[1\]\.\$JNTVELLIM\s+ARRAY\[\d+\]/;
 
@@ -199,7 +200,8 @@
     return table && table[n] ? table[n] : null;
   }
 
-  /* Check joint angles against the active limits. */
+  /* Check joint angles against the active limits: each axis' travel, and J2+J3
+   * against the interference limit of an arm that has one ({ pair: true }). */
   function limitCheck(sim, j) {
     var L = sim.LIMITS, over = [], margin = Infinity;
     for (var i = 0; i < 6; i++) {
@@ -207,6 +209,13 @@
       if (j[i] < lo - TOL) over.push({ axis: i, by: lo - j[i] });
       else if (j[i] > hi + TOL) over.push({ axis: i, by: j[i] - hi });
       else margin = Math.min(margin, j[i] - lo, hi - j[i]);
+    }
+    var r = sim.J23.range;
+    if (r) {
+      var s = sim.j23Of(j);
+      if (s < r[0] - TOL) over.push({ pair: true, by: r[0] - s });
+      else if (s > r[1] + TOL) over.push({ pair: true, by: s - r[1] });
+      else margin = Math.min(margin, s - r[0], r[1] - s);
     }
     return { over: over, margin: margin === Infinity ? 0 : margin };
   }
@@ -285,6 +294,8 @@
         }
         jj[i] = w; miss += d;
       }
+      var r23 = lib.J23.range, s23 = r23 ? lib.j23Of(jj) : 0;
+      if (r23) miss += Math.max(0, r23[0] - s23, s23 - r23[1]);
       turns = [Math.floor((jj[0] + 180) / 360), Math.floor((jj[3] + 180) / 360), Math.floor((jj[5] + 180) / 360)];
       if (!best || miss < best.miss - 1e-9) best = { j: jj, miss: miss, branch: s.branch, turns: turns };
     });
@@ -301,10 +312,11 @@
     var lib = F();
     switch (v && v.status) {
       case 'ok': return { text: 'ok', cls: 'ok', title: 'Reachable' + (v.config ? ' as ' + v.config : '') +
-        (v.margin !== undefined ? ' — closest axis is ' + v.margin.toFixed(1) + '° from its limit' : '') };
+        (v.margin !== undefined ? ' — closest limit is ' + v.margin.toFixed(1) + '° away' : '') };
       case 'limit': return {
-        text: v.over.map(function (o) { return AX[o.axis] + ' +' + o.by.toFixed(1) + '° past'; }).join(', '),
+        text: v.over.map(function (o) { return (o.pair ? 'J2+J3' : AX[o.axis]) + ' +' + o.by.toFixed(1) + '° past'; }).join(', '),
         cls: 'warn', title: 'Reached, but past the travel limit' + (lib ? ': ' + v.over.map(function (o) {
+          if (o.pair) return 'J2+J3 ' + lib.j23Of(v.joints).toFixed(1) + (lib.J23.range ? ' (' + lib.J23.range[0] + '..' + lib.J23.range[1] + ', the two arms meet)' : '');
           return AX[o.axis] + ' ' + v.joints[o.axis].toFixed(1) + ' (' + lib.LIMITS[o.axis][0] + '..' + lib.LIMITS[o.axis][1] + ')';
         }).join(', ') : '') };
       case 'unreach': return { text: 'out of reach', cls: 'warn', title: v.note };
@@ -680,7 +692,7 @@
     var tcp = lib.fk(cp.joints, tool);
     if (tool) g.lines.push({ pts: [lib.origin(lib.fk(cp.joints, null)), lib.origin(tcp)], color: 'muted', w: 1.5, dash: [4, 3] });
     g.triads.push(triadOf(lib, tcp, r * 0.07, cp.utool ? 'UT' + cp.utool : 'faceplate', false));
-    g.note = past ? 'an axis is past its travel limit' : '';
+    g.note = past ? lib.limitsText(lib.limitsBroken(cp.joints)) : '';
     return { geom: g, tcp: lib.poseToWpr(tcp), joints: cp.joints, config: lib.formatConfig(lib.configOf(cp.joints, tool)), notes: notes, pastLimit: past };
   }
 
@@ -966,7 +978,7 @@
     var term = s.term ? (s.term.type === 'FINE' ? 'FINE' : 'CNT' + (s.term.register !== undefined ? ' R[' + s.term.register + ']' : s.term.value)) : '';
     var flags = [];
     if (s.unreachable) flags.push('the straight path leaves the work envelope');
-    if (s.limitHits && s.limitHits.length) flags.push('J' + s.limitHits.join(', J') + ' past its travel limit');
+    if (s.limitHits && s.limitHits.length) flags.push(F().limitsText(s.limitHits));
     return {
       program: s.program, line: s.lineNo, type: s.type, label: s.label,
       text: s.type + ' ' + s.label, speed: speed, term: term, pair: 'UF' + s.uframe + '/UT' + s.utool,
@@ -1005,7 +1017,7 @@
       var tcp = lib.fk(pose.j, s2.utoolPose || null);
       if (s2.utoolPose) g.lines.push({ pts: [lib.origin(lib.fk(pose.j, null)), lib.origin(tcp)], color: 'muted', w: 1.5, dash: [4, 3] });
       g.triads.push(triadOf(lib, tcp, r * 0.07, s2.utool ? 'UT' + s2.utool : 'faceplate', false));
-      g.note = (pose.start ? 'start' : (pose.at ? 'at ' : 'move ') + (pose.i + 1) + ' of ' + segs.length) + (past ? ' · an axis is past its limit' : '') + (stride > 1 ? ' · path thinned' : '');
+      g.note = (pose.start ? 'start' : (pose.at ? 'at ' : 'move ') + (pose.i + 1) + ' of ' + segs.length) + (past ? ' · ' + lib.limitsBroken(pose.j).join(', ') + ' past its limit' : '') + (stride > 1 ? ' · path thinned' : '');
     } else g.note = 'this run has no moves';
     return g;
   }

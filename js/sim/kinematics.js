@@ -1,4 +1,4 @@
-/* GENERATED from SimBot a35f43c by tools/sync-simbot.js — edit in SimBot.
+/* GENERATED from SimBot 5d0d09b by tools/sync-simbot.js — edit in SimBot.
  * Source: SimBot src/kinematics.js.
  * Never edit this file: change SimBot's src/, run its tests, then re-run the tool. */
 (function (global) {
@@ -59,6 +59,9 @@ const MODELS = {
     geom: { d1: 940, a1: 410, a2: 1120, d4: 250, a3: 1285, d6: 300 },
     // Totals match the datasheet (J1 360, J2 154, J3 160, J4 720, J5 244, J6 720).
     limits: [[-180, 180], [-64, 90], [-130, 30], [-360, 360], [-122, 122], [-360, 360]],
+    // J2 + J3 (see j23Of), from $PARAM2_GRP[1].$J23LWLIM_DF / $J23UPLIM_DF in
+    // two M-900iB/700 backups, which both say -70 to 70.
+    j23: [-70, 70],
     speeds: [80, 80, 80, 100, 100, 160],
     urdf: null,
   },
@@ -100,6 +103,9 @@ const MODELS = {
     // and $PARAM_GROUP[1].$JNTVELLIM). A backup replaces both with its own
     // controller's, so a cell that has tightened an axis still reads right.
     limits: [[-170, 170], [-100, 160], [-190, 268.4], [-200, 200], [-140, 140], [-270, 270]],
+    // J2 + J3, from $PARAM2_GRP[1].$J23LWLIM_DF / $J23UPLIM_DF: four
+    // M-20iD/25 backups from three cells, all -90 to 220.
+    j23: [-90, 220],
     speeds: [210, 210, 265, 420, 420, 720],
     urdf: null,
     // No URDF, so no second chain for the library test to check this one
@@ -127,6 +133,9 @@ function loadLibrary(lib) {
       // The built-in M-900iB keeps the datasheet totals it has always had.
       limits: builtin ? builtin.limits
         : m.limits.map((l) => (l ? l.slice() : [-360, 360])),
+      // ROS has no J2/J3 interference limit, so a library robot has none until
+      // its own controller's SYMOTN.VA supplies one. Not guessed.
+      j23: builtin ? builtin.j23 : null,
       speeds: builtin ? builtin.speeds : m.speeds.map((v) => v || 360),
       world: m.world,
       urdf: { joints: m.joints, visuals: m.visuals },
@@ -143,6 +152,10 @@ function loadLibrary(lib) {
 const GEOM = { ...MODELS[DEFAULT_MODEL].geom };
 const LIMITS = MODELS[DEFAULT_MODEL].limits.map((l) => l.slice());
 const SPEEDS = MODELS[DEFAULT_MODEL].speeds.slice();
+
+// The J2/J3 interference limit in force: [lo, hi] on J2 + J3, or null when
+// this robot has none (or none is known). See j23Of.
+const J23 = { range: MODELS[DEFAULT_MODEL].j23.slice() };
 
 // What is being drawn right now. A backup can disagree with it, and says so.
 // `scale` is the reach relative to the M-900iB, for sizing markers and axes.
@@ -203,6 +216,7 @@ function setModel(key, force = false) {
   Object.assign(GEOM, m.geom);
   m.limits.forEach((l, i) => { LIMITS[i][0] = l[0]; LIMITS[i][1] = l[1]; });
   m.speeds.forEach((v, i) => { SPEEDS[i] = v; });
+  J23.range = m.j23 ? m.j23.slice() : null;
   Object.assign(MODEL, {
     key, name: m.name, family: m.family, rated: m.rated, urdf: m.urdf,
     scale: reachOf(m.geom) / reachOf(MODELS[DEFAULT_MODEL].geom),
@@ -226,6 +240,9 @@ function useControllerLimits(spec) {
   if (Array.isArray(spec.speeds) && spec.speeds.length === 6 && spec.speeds.every((v) => v > 0)) {
     spec.speeds.forEach((v, i) => { SPEEDS[i] = v; });
   }
+  // Only when the file printed the fields: an older or trimmed SYMOTN.VA
+  // without them says nothing, which is not the same as saying "none".
+  if (spec.j23 !== undefined) J23.range = spec.j23 ? spec.j23.slice() : null;
   MODEL.limitsFrom = 'controller';
   return true;
 }
@@ -268,6 +285,10 @@ function compareModel(spec) {
         off.push(`${AXIS(i)} ${lo} to ${hi} (modelled as ${mlo} to ${mhi})`);
       }
     });
+    const mine = MODELS[MODEL.key] && MODELS[MODEL.key].j23;
+    if (mine && spec.j23 && (Math.abs(spec.j23[0] - mine[0]) > 0.5 || Math.abs(spec.j23[1] - mine[1]) > 0.5)) {
+      off.push(`J2+J3 ${spec.j23[0]} to ${spec.j23[1]} (modelled as ${mine[0]} to ${mine[1]})`);
+    }
     if (off.length) {
       problems.push(`Travel limits differ from the model: ${off.join('; ')}.`);
     }
@@ -754,8 +775,54 @@ function flipConfig(j, which, utool = null) {
   return ikForConfig(fk(j, utool), want, j, utool);
 }
 
+// ------------------------------------------------- J2/J3 interference limit
+// On some arms the upper arm and forearm meet before either axis reaches its
+// own travel limit -- a parallel-link M-900iB most obviously -- so the
+// controller limits the two together as well. It keeps the range in
+// $PARAM2_GRP[1].$J23LWLIM_DF and $J23UPLIM_DF, in degrees, and prints 0 and
+// 0 on an arm that has no such limit (an LR Mate 200iD, an R-2000iC).
+//
+// The limit is on J2 + J3 in pendant angles, which is the elbow angle the
+// model works in (toModelJ3): the pendant reads J3 against world, so the
+// angle between the two arms is the sum. Real poses settle which: an M-900iB
+// standing at J2 -45, J3 29 is inside -70..70 as a sum (-16) and outside it
+// as a difference (74), and taught M-20iD/25 points reach J3 - J2 = -129
+// against that arm's -90..220 while their sums all sit inside it.
+const j23Of = (j) => j[1] + J23_FACTOR * j[2];
+
+const J23_LABEL = 'J2/J3';
+
+// Every limit a pose breaks: 'J1' to 'J6' for an axis past its own travel,
+// and 'J2/J3' for the interference limit. Empty when the arm can stand there.
+function limitsBroken(j) {
+  const out = [];
+  j.forEach((v, i) => {
+    if (v < LIMITS[i][0] - 1e-6 || v > LIMITS[i][1] + 1e-6) out.push(`J${i + 1}`);
+  });
+  if (J23.range) {
+    const s = j23Of(j);
+    if (s < J23.range[0] - 1e-6 || s > J23.range[1] + 1e-6) out.push(J23_LABEL);
+  }
+  return out;
+}
+
+// limitsBroken's answer as a clause: "J5 is past its travel limit", "J2 and
+// J3 together are past their interference limit", or both joined.
+function limitsText(broken) {
+  const axes = broken.filter((b) => b !== J23_LABEL);
+  const parts = [];
+  if (axes.length === 1) parts.push(`${axes[0]} is past its travel limit`);
+  else if (axes.length) parts.push(`${axes.slice(0, -1).join(', ')} and ${axes[axes.length - 1]} are past their travel limits`);
+  if (broken.includes(J23_LABEL)) {
+    parts.push(J23.range
+      ? `J2 and J3 together are past their interference limit (J2+J3 must stay within ${J23.range[0]} to ${J23.range[1]})`
+      : 'J2 and J3 together are past their interference limit');
+  }
+  return parts.join(', and ');
+}
+
 function withinLimits(j) {
-  return j.every((v, i) => v >= LIMITS[i][0] - 1e-6 && v <= LIMITS[i][1] + 1e-6);
+  return limitsBroken(j).length === 0;
 }
 
 // Shift each axis by whole turns toward the seed, staying inside its travel.
@@ -796,5 +863,5 @@ function ikNearest(worldPose, seed, utool = null) {
   return best;
 }
 
-Object.assign(S, { DEG, RAD, MODELS, DEFAULT_MODEL, loadLibrary, GEOM, LIMITS, SPEEDS, MODEL, modelFor, canSimulate, setModel, useControllerLimits, compareModel, J23_FACTOR, identity, mul, mulAll, trans, rotX, rotY, rotZ, invert, origin, axis, wprToPose, poseToWpr, toModelJ3, toPendantJ3, fkFrames, rpyMat, linkPoses, fk, matToQuat, quatToMat, slerp, ikAll, formatConfig, parseConfig, sameConfig, configOf, ikForConfig, ikTaught, flipConfig, withinLimits, ikNearest });
+Object.assign(S, { DEG, RAD, MODELS, DEFAULT_MODEL, loadLibrary, GEOM, LIMITS, SPEEDS, J23, MODEL, modelFor, canSimulate, setModel, useControllerLimits, compareModel, J23_FACTOR, identity, mul, mulAll, trans, rotX, rotY, rotZ, invert, origin, axis, wprToPose, poseToWpr, toModelJ3, toPendantJ3, fkFrames, rpyMat, linkPoses, fk, matToQuat, quatToMat, slerp, ikAll, formatConfig, parseConfig, sameConfig, configOf, ikForConfig, ikTaught, flipConfig, j23Of, J23_LABEL, limitsBroken, limitsText, withinLimits, ikNearest });
 })(typeof window !== 'undefined' ? window : globalThis);

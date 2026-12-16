@@ -1,4 +1,4 @@
-/* GENERATED from SimBot a35f43c by tools/sync-simbot.js — edit in SimBot.
+/* GENERATED from SimBot 5d0d09b by tools/sync-simbot.js — edit in SimBot.
  * Source: SimBot src/controller.js (in part: NUM, parseFrameDg, parseCurpos, parseSymotn).
  * Never edit this file: change SimBot's src/, run its tests, then re-run the tool. */
 (function (global) {
@@ -221,7 +221,18 @@ function parseSymotn(text) {
     return null;
   })();
 
+  // The J2/J3 interference limit, on J2 + J3 in degrees (see j23Of in
+  // kinematics.js). An arm without one prints 0 and 0, which is null here:
+  // "no limit", as against the key being absent, which is "not said".
+  const j23 = (() => {
+    const lo = num('PARAM2_GRP[1].$J23LWLIM_DF') ?? num('MRR2_GRP[1].$J23LWLIM_DF');
+    const hi = num('PARAM2_GRP[1].$J23UPLIM_DF') ?? num('MRR2_GRP[1].$J23UPLIM_DF');
+    if (lo === null || hi === null) return undefined;
+    return lo === 0 && hi === 0 ? null : [lo, hi];
+  })();
+
   return {
+    ...(j23 !== undefined ? { j23 } : {}),
     robot: name,
     model: str('SCR_GRP[1].$ROBOT_MODEL'),
     rated: num('MRR_GRP[1].$PAYLOAD'),

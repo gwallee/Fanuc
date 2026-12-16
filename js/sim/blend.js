@@ -1,4 +1,4 @@
-/* GENERATED from SimBot a35f43c by tools/sync-simbot.js — edit in SimBot.
+/* GENERATED from SimBot 5d0d09b by tools/sync-simbot.js — edit in SimBot.
  * Source: SimBot src/blend.js.
  * Never edit this file: change SimBot's src/, run its tests, then re-run the tool. */
 (function (global) {
@@ -8,7 +8,7 @@ if (typeof module !== 'undefined' && module.exports) {
   require('./kinematics.js');
   module.exports = S;
 }
-const { fk, origin, LIMITS } = S;
+const { fk, origin, limitsBroken, limitsText } = S;
 
 // Corner blending: what a CNT termination does to the path.
 //
@@ -114,11 +114,7 @@ function cntOf(seg) {
 
 function limitsHit(samples) {
   const set = new Set();
-  for (const s of samples) {
-    s.j.forEach((v, k) => {
-      if (v < LIMITS[k][0] - 1e-6 || v > LIMITS[k][1] + 1e-6) set.add(k + 1);
-    });
-  }
+  for (const s of samples) for (const b of limitsBroken(s.j)) set.add(b);
   return set;
 }
 
@@ -253,8 +249,8 @@ function blendCorners(segments, warnings = [], opts = {}) {
       const after = limitsHit(seg.samples);
       const fresh = [...after].filter((n) => !before.has(n));
       if (fresh.length) {
-        warnings.push(`${seg.program} line ${seg.lineNo}: cutting the CNT${cnt}`
-          + ` corner takes J${fresh.join(', J')} past the travel limit`);
+        warnings.push(`${seg.program} line ${seg.lineNo}: on the rounded CNT${cnt}`
+          + ` corner, ${limitsText(fresh)}`);
       }
       seg.limitHits = [...after];
     }

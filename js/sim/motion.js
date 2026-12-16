@@ -1,4 +1,4 @@
-/* GENERATED from SimBot a35f43c by tools/sync-simbot.js — edit in SimBot.
+/* GENERATED from SimBot 5d0d09b by tools/sync-simbot.js — edit in SimBot.
  * Source: SimBot src/motion.js.
  * Never edit this file: change SimBot's src/, run its tests, then re-run the tool. */
 (function (global) {
@@ -12,7 +12,7 @@ if (typeof module !== 'undefined' && module.exports) {
   require('./pace.js');
   module.exports = S;
 }
-const { DEG, fk, ikNearest, ikTaught, parseConfig, formatConfig, wprToPose, matToQuat, quatToMat, slerp, origin, withinLimits, LIMITS, SPEEDS, invert, mul, runTP, stateAt, evalRefPos, blendCorners, annotatePace } = S;
+const { DEG, fk, ikNearest, ikTaught, parseConfig, formatConfig, wprToPose, matToQuat, quatToMat, slerp, origin, withinLimits, limitsBroken, limitsText, SPEEDS, invert, mul, runTP, stateAt, evalRefPos, blendCorners, annotatePace } = S;
 
 // Turns an executed TP program into a sampled joint-space path.
 //
@@ -348,14 +348,11 @@ function planProgram(program, baseFrames, startJoints, registers = {}, opts = {}
       }
     }
 
+    // 'J1'..'J6', and 'J2/J3' for the interference limit (limitsBroken).
     const limitHits = new Set();
-    for (const s of samples) {
-      s.j.forEach((v, i) => {
-        if (v < LIMITS[i][0] - 1e-6 || v > LIMITS[i][1] + 1e-6) limitHits.add(i + 1);
-      });
-    }
+    for (const s of samples) for (const b of limitsBroken(s.j)) limitHits.add(b);
     if (limitHits.size) {
-      warnings.push(`${spec.program} line ${spec.lineNo}: J${[...limitHits].join(', J')} goes past the travel limit`);
+      warnings.push(`${spec.program} line ${spec.lineNo}: on the way to ${spec.end.label}, ${limitsText([...limitHits])}`);
     }
 
     segments.push({
