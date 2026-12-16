@@ -15,7 +15,10 @@
   /* v3: one library per robot. Each robot's programs live under their own
    * key (suffix = the robot's IP; 'local' holds uploads and folder loads made
    * with no robot connected), so switching robots swaps libraries instead of
-   * forcing a clear + re-import. The active library id is remembered too. */
+   * forcing a clear + re-import. The active library id is remembered too.
+   * Since build 187 the programs live in IndexedDB (js/libstore.js, keyed by
+   * the id alone); this prefix is what older builds wrote and what the store
+   * carries over. View, sim and folder keys stay in localStorage. */
   var STORE_PREFIX = 'fanuc-tp-studio.programs.v3.';
   var ACTIVE_LIB_KEY = 'fanuc-tp-studio.library.v1';
   var LOCAL_LIB = 'local';
@@ -978,13 +981,7 @@
    * then backups: on a bench day the list is mostly backups, and the robot
    * you can actually reach should not be buried among them. */
   function listLibraries() {
-    var ids = [];
-    try {
-      for (var i = 0; i < localStorage.length; i++) {
-        var k = localStorage.key(i);
-        if (k && k.indexOf(STORE_PREFIX) === 0) ids.push(k.slice(STORE_PREFIX.length));
-      }
-    } catch (e) { /* storage unavailable */ }
+    var ids = libs.ids();
     if (ids.indexOf(state.library) === -1) ids.push(state.library);
     if (ids.indexOf(LOCAL_LIB) === -1) ids.push(LOCAL_LIB);
     ids.sort(function (a, b) {
@@ -1036,12 +1033,10 @@
   /* Every stored key of one library under a new id, and the live state that
    * points at it. */
   function moveLibKeys(id, next) {
+    libs.move(id, next);
     try {
-      var progs = localStorage.getItem(libStoreKey(id));
       var view = localStorage.getItem(viewKey(id));
-      if (progs !== null) localStorage.setItem(libStoreKey(next), progs);
       if (view !== null) localStorage.setItem(viewKey(next), view);
-      localStorage.removeItem(libStoreKey(id));
       localStorage.removeItem(viewKey(id));
       var dir = libDirs()[id];
       if (dir) { setLibDir(next, dir); setLibDir(id, null); }
@@ -1069,8 +1064,8 @@
     // switch away first — setLibrary persists the outgoing library, which
     // would write the very keys we are about to remove straight back
     if (state.library === id) setLibrary(LOCAL_LIB, { force: true });
+    libs.remove(id);
     try {
-      localStorage.removeItem(libStoreKey(id));
       localStorage.removeItem(viewKey(id));
       localStorage.removeItem(SIM_PREFIX + id);
       localStorage.removeItem(SIM_RAW_PREFIX + id);
@@ -1078,22 +1073,41 @@
     setLibDir(id, null);
   }
 
+  var libs = null;   // the program libraries (js/libstore.js), open before init()
+
+  function openLibs() {
+    var ls = null, idb = null, channel = null;
+    try { ls = window.localStorage; } catch (e) { /* blocked */ }
+    try { idb = window.indexedDB; } catch (e) { /* blocked */ }
+    try { channel = new BroadcastChannel('fanuc-tp-studio.libraries'); } catch (e) { /* other tabs catch up on reload */ }
+    splitOldLibrary();
+    return window.LibStore.open({ prefix: STORE_PREFIX, indexedDB: idb, localStorage: ls, channel: channel, onStatus: paintUnsaved })
+      .then(function (s) { libs = s; });
+  }
+
+  /* A library that could not be written is gone at the next switch or reload,
+   * so this stays in the sidebar until a write succeeds. */
+  function paintUnsaved(err) {
+    var el = document.getElementById('lib-unsaved');
+    if (!el) return;
+    el.hidden = !err;
+    el.title = err ? String(err.message || err.name || err) : '';
+    if (err) toast('This browser could not save the library: ' + el.title, 9000);
+  }
+
   function persist() {
-    try {
-      var out = {};
-      Object.keys(state.programs).forEach(function (n) {
-        out[n] = { source: state.programs[n].source, origin: state.programs[n].origin };
-      });
-      localStorage.setItem(libStoreKey(state.library), JSON.stringify(out));
-      localStorage.setItem(ACTIVE_LIB_KEY, state.library);
-    } catch (e) { /* storage unavailable — session-only mode */ }
+    var out = {};
+    Object.keys(state.programs).forEach(function (n) {
+      out[n] = { source: state.programs[n].source, origin: state.programs[n].origin };
+    });
+    libs.put(state.library, out);
+    try { localStorage.setItem(ACTIVE_LIB_KEY, state.library); } catch (e) { /* opens on the last one it could record */ }
   }
 
   function loadLibraryStore(id) {
     try {
-      var raw = localStorage.getItem(libStoreKey(id));
-      if (!raw) return;
-      var data = JSON.parse(raw);
+      var data = libs.get(id);
+      if (!data) return;
       Object.keys(data).forEach(function (n) { addProgram(data[n].source, n + '.LS', data[n].origin); });
     } catch (e) { /* ignore corrupt store */ }
   }
@@ -1156,7 +1170,7 @@
     });
   }
 
-  function restore() {
+  function splitOldLibrary() {
     try {
       /* One-time migration of the single shared library: each program goes
        * to the library of the robot it came from, everything else to Local
@@ -1189,6 +1203,11 @@
           toast('Your library was split per robot — pick a library above the program list, or connect to a robot to open its own.');
         }
       }
+    } catch (e) { /* ignore corrupt store */ }
+  }
+
+  function restore() {
+    try {
       state.library = localStorage.getItem(ACTIVE_LIB_KEY) || LOCAL_LIB;
       loadSimStore(state.library);
       loadLibraryStore(state.library);
@@ -12064,10 +12083,9 @@
       savePrefs();
     });
 
-    loadPrefs();
-    paintTheme();
     paintCodeSize();
     restore();
+    if (libs.mode !== 'idb') toast('Program storage did not open (' + (libs.fallback && libs.fallback.message) + '). Saved libraries may not show; reload to try again.', 12000);
     rebuildDerived();
     render();
     detectServer();
@@ -12082,5 +12100,9 @@
     }
   }
 
-  document.addEventListener('DOMContentLoaded', init);
+  document.addEventListener('DOMContentLoaded', function () {
+    loadPrefs();
+    paintTheme();   // before the store opens, so a forced theme never flashes
+    openLibs().then(init);
+  });
 })();

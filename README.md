@@ -126,8 +126,8 @@ against the current implementation. It ships inside the distribution ZIP.
 ## What it does
 
 ### View
-- Multi-program library with syntax highlighting, header attributes, parsed `/POS` position tables (Cartesian + joint, multi-group), drag-and-drop import, localStorage persistence, `.LS` export
-- **One library per robot** — connecting to a robot switches to that robot's own stored library, so hopping between controllers never means clear + re-import. Uploads and folder loads made with no robot connected live in a **Local files** library. Once a second library exists, a picker above the program list swaps between them without connecting (a robot's programs stay browsable offline); **Clear library** empties only the one showing. An existing single library is migrated by splitting it per origin robot
+- Multi-program library with syntax highlighting, header attributes, parsed `/POS` position tables (Cartesian + joint, multi-group), drag-and-drop import, libraries kept in the browser (IndexedDB), `.LS` export
+- **One library per robot** — connecting to a robot switches to that robot's own stored library, so hopping between controllers never means clear + re-import. Uploads and folder loads made with no robot connected live in a **Local files** library. Once a second library exists, a picker above the program list swaps between them without connecting (a robot's programs stay browsable offline); **Clear library** empties only the one showing. Libraries are kept in IndexedDB (build 187; older ones are carried over on first open), so a plant full of robots fits; if the browser ever refuses a save, **Library not saved in this browser** stays in the sidebar until one succeeds. An existing single library is migrated by splitting it per origin robot
 - A **marker column** left of the line numbers flags lines the checks caught, with the finding printed under the line (see [Check](#check-checks-tab)). It is rendered on every line, empty ones included, so a listing never shifts sideways the moment a program picks up its first finding
 - **Code text size** (`−  13px  +` on the Code tab's toolbar, 11–21px) scales the program text only — the viewer, the editor, and both diff views — leaving the surrounding interface at a fixed size. Click the middle button to reset. Line-number gutters are sized in `em`, so they stay proportional as the text grows. Remembered between sessions
 - **Phone / tablet**: below 760px the program library becomes an off-canvas drawer behind ☰ (tap a program, the backdrop, or Escape to close), and the header collapses to that toggle plus the build tag — the file pickers are desktop-only, since the drawer already has robot IP and bridge folder path. The code text size control stays on the Code tab, where a phone actually wants it. Open `http://<bridge-pc-ip>:8642` from any device on the same network — or scan the QR behind **Phone** in the bridge PC's header
@@ -232,6 +232,7 @@ lib/comset.js     renaming registers/I-O on the controller: the ComSet function
                   codes, the length/character rules, and the read-back check
 css/app.css       styling (light/dark aware)
 js/parser.js      .LS parser (header, /ATTR, /MN, /POS)
+js/libstore.js    program libraries in IndexedDB (carry-over from localStorage, fallback)
 js/analyzer.js    per-program + library analysis (xref, call graph, labels)
 js/linter.js      static checks
 js/flow.js        control-flow blocks/edges + call-order computation

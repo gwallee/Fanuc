@@ -1425,6 +1425,78 @@ console.log('\n-- KCL: the requests this app can build --');
 
 require('./dac-tests.js').run(check);
 
+// ---- library store: carry-over, failed writes, fallback ----
+{
+  const LS = require('../js/libstore.js');
+  const PRE = 'p.';
+  const fakeLs = (init) => {
+    const m = new Map(Object.entries(init || {}));
+    return { m, get length() { return m.size; }, key: (i) => [...m.keys()][i], getItem: (k) => m.has(k) ? m.get(k) : null,
+      setItem: (k, v) => { if (fakeLs.full) throw new Error('quota'); m.set(k, v); }, removeItem: (k) => m.delete(k) };
+  };
+  // just enough IndexedDB: one table, transactions that commit or abort whole
+  const fakeIdb = (init) => {
+    const f = { rows: new Map(Object.entries(init || {})), fail: null, dead: false, opens: 0, writes: 0 };
+    f.open = () => {
+      const req = {};
+      setTimeout(() => {
+        f.opens++; f.dead = false;
+        req.result = { createObjectStore() {}, close() {}, transaction(_t, mode) {
+          if (f.dead) { const e = new Error('closing'); e.name = 'InvalidStateError'; throw e; }
+          const ops = [], tx = { error: null, objectStore: () => ({
+            getAllKeys: () => ({ result: [...f.rows.keys()] }), getAll: () => ({ result: [...f.rows.values()] }),
+            put: (v, k) => ops.push(() => f.rows.set(k, v)), delete: (k) => ops.push(() => f.rows.delete(k)) }) };
+          setTimeout(() => {
+            if (mode === 'readwrite' && f.fail) { tx.error = f.fail; tx.onabort(); return; }
+            if (mode === 'readwrite') f.writes++;
+            ops.forEach((o) => o()); tx.oncomplete();
+          });
+          return tx;
+        } };
+        req.onsuccess();
+      });
+      return req;
+    };
+    return f;
+  };
+  const lib = (o) => JSON.stringify(o);
+  (global.__async = global.__async || []).push((async () => {
+    const ls = fakeLs({ 'p.10.0.0.1': lib({ A: 1, B: 2 }), 'p.local': lib({}), 'p.bad': '{oops', other: 'x' });
+    const idb = fakeIdb({ '10.0.0.1': lib({ A: 0, C: 3 }), local: lib({ L: 1 }) });
+    const status = [];
+    const s = await LS.open({ prefix: PRE, indexedDB: idb, localStorage: ls, onStatus: (e) => status.push(e) });
+    check(idb.rows.get('10.0.0.1') === lib({ A: 1, C: 3, B: 2 }), 'libstore: an older build\'s library is merged in, its copy of a program winning');
+    check(idb.rows.get('local') === lib({ L: 1 }), 'libstore: an empty older library erases nothing');
+    check([...ls.m.keys()].sort().join() === 'other,p.bad', 'libstore: carried-over keys leave localStorage; an unreadable one and other keys stay');
+    const w = idb.writes;
+    await s.put('local', { L: 1 });
+    check(idb.writes === w, 'libstore: an unchanged library is not written again');
+    idb.fail = new Error('quota');
+    await s.put('r2', { X: 1 });
+    check(status.length === 1 && status[0].message === 'quota' && s.get('r2').X === 1, 'libstore: a failed write is reported and the library stays in memory');
+    idb.fail = null;
+    await s.put('r2', { X: 1 });
+    check(status[1] === null && idb.rows.get('r2') === lib({ X: 1 }), 'libstore: the same content is retried after a failure, and the warning clears');
+    idb.dead = true;
+    s.put('r2', { X: 2 }); s.put('r2', { X: 3 });
+    await s.flush();
+    check(idb.opens === 2 && idb.rows.get('r2') === lib({ X: 3 }), 'libstore: a dropped connection is reopened once and the newest copy lands');
+    await s.move('r2', 'r3'); await s.remove('local');
+    check([...idb.rows.keys()].sort().join() === '10.0.0.1,r3' && s.ids().sort().join() === '10.0.0.1,r3', 'libstore: move and remove');
+
+    const ls2 = fakeLs({ 'p.r': lib({ A: 1 }) }), idb2 = fakeIdb(); idb2.fail = new Error('quota');
+    const s2 = await LS.open({ prefix: PRE, indexedDB: idb2, localStorage: ls2, onStatus() {} });
+    check(s2.get('r').A === 1 && ls2.m.has('p.r'), 'libstore: a failed carry-over keeps the old copy');
+
+    const ls3 = fakeLs({ 'p.r': lib({ A: 1 }) }), st3 = [];
+    const s3 = await LS.open({ prefix: PRE, indexedDB: null, localStorage: ls3, onStatus: (e) => st3.push(e) });
+    await s3.put('r', { A: 2 });
+    check(s3.mode === 'local' && ls3.m.get('p.r') === lib({ A: 2 }), 'libstore: without IndexedDB it works from localStorage');
+    fakeLs.full = true; await s3.put('r', { A: 3 }); fakeLs.full = false;
+    check(st3.length === 1 && st3[0].message === 'quota', 'libstore: a full localStorage is reported too');
+  })());
+}
+
 // checks that need an await (KCL reads) were queued as promises
 Promise.all(global.__async || []).catch((e) => { check(false, 'async check threw: ' + (e && e.stack || e)); }).then(() => {
   console.log('');

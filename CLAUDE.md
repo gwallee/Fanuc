@@ -124,6 +124,10 @@ TP; keep UI text terse, prefer code over prose, colors over bold.
 - Program names prefixed `A_`/`_` are the shop's own; everything else is
   controller furniture (sidebar hides it by default, and with it a missing
   callee only furniture calls: SV_ADJST → ACSET, `furnitureOnly` in linter.js).
+- Program libraries live in IndexedDB through `js/libstore.js` (`libs`, opened
+  before `init()`; memory copy, so reads stay synchronous); only view/sim/prefs
+  keys are localStorage. A failed write must show (`paintUnsaved`), never be
+  swallowed.
 - Sidebar/library is per-robot (`setLibrary`); slow importers capture
   `libGen` and drop results after a switch. A robot you only have a backup
   of gets `backup:<name>` — the name IS the id, so rename moves the stored

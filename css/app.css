@@ -267,6 +267,8 @@ button { font: inherit; }
 .lib-ws select:focus-visible { outline: 2px solid var(--accent); outline-offset: 0; }
 .lib-ws .btn { padding: 2px 7px; line-height: 1; }
 .lib-ws[hidden] { display: none; }
+.lib-unsaved { margin: 0 12px 6px; padding: 3px 8px; border-radius: 4px; font-size: 12px; color: var(--warn); background: var(--warn-bg); }
+.lib-unsaved[hidden] { display: none; }
 
 .lib-filter { padding: 0 12px 6px; }
 .lib-filter input {
