@@ -1956,7 +1956,18 @@
     postJSON('/api/robots/readdress', { from: from, to: to }).then(function (b) {
       var ip = b.ip || to;
       state.knownRobots = b.robots || state.knownRobots;
-      if (listLibraries().indexOf(from) !== -1 && listLibraries().indexOf(ip) === -1) moveLibKeys(from, ip);
+      if (listLibraries().indexOf(from) !== -1 && listLibraries().indexOf(ip) === -1) {
+        moveLibKeys(from, ip);
+        // the same robot: what was read at the old address is still its own
+        var moved = libs.get(ip) || {};
+        [moved, state.library === ip ? state.programs : {}].forEach(function (set) {
+          Object.keys(set).forEach(function (n) {
+            var o = set[n].origin;
+            if (o && o.type === 'robot' && o.ip === from) o.ip = ip;
+          });
+        });
+        libs.put(ip, moved);
+      }
       if (state.backupPick[from] !== undefined) { state.backupPick[ip] = state.backupPick[from]; delete state.backupPick[from]; }
       delete state.robotProbe[from];
       savePrefs();
@@ -3710,13 +3721,13 @@
       list.appendChild(h('div', { class: 'empty', text: 'No programs match “' + q + '”.' }));
       return;
     }
+    /* Under the name: the program's own comment, and its source only when it is
+     * not the library's own. Neither: the row is the name alone. */
+    var foreign = window.LibStore.foreignSources(state.programs,
+      state.library === LOCAL_LIB ? 'local' : isBackupLib(state.library) ? 'backup' : 'robot', state.library);
     names.forEach(function (n) {
       var p = state.programs[n];
-      var meta = p.parsed.lines.length + ' lines';
-      if (p.origin.type === 'robot') meta += ' · from ' + p.origin.ip;
-      else if (p.origin.type === 'dir') meta += ' · on disk';
-      else if (p.origin.folder) meta += ' · from ' + p.origin.folder;
-      else if (p.parsed.attrs.COMMENT) meta += ' · ' + p.parsed.attrs.COMMENT;
+      var comment = String(p.parsed.attrs.COMMENT || '').trim();
       var dif = robotDiffers(n);
       var item = h('button', {
         class: 'prog-item' + (n === state.selected ? ' active' : ''),
@@ -3731,7 +3742,10 @@
             title: 'The copy on ' + state.robot.ip + ' differs from this library copy (+' + dif.adds + '/−' + dif.dels + ' lines) — from the last “Check robot for changes”'
           }) : null
         ]),
-        h('div', { class: 'meta', text: meta })
+        comment || foreign[n] ? h('div', { class: 'meta' }, [
+          foreign[n] ? h('span', { class: 'src', text: foreign[n], title: 'This program did not come from the library’s own source' }) : null,
+          document.createTextNode((foreign[n] && comment ? ' · ' : '') + comment)
+        ]) : null
       ]);
       item.addEventListener('dragstart', function (e) {
         e.dataTransfer.setData('text/x-prog', n);

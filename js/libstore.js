@@ -208,7 +208,43 @@
     return out;
   }
 
-  var api = { open: open, merge: merge, valuesFor: valuesFor };
+  /* Where a program came from, short enough for a sidebar row. */
+  function sourceOf(origin) {
+    var o = origin || {}, dir;
+    if (o.type === 'robot') return 'from ' + o.ip;
+    if (o.type === 'dir') {
+      dir = String(o.path || '').split(/[\\/]+/).filter(Boolean).slice(0, -1);
+      while (dir.length > 1 && /^(MD|MC|MF|FR|RD|UD1|UT1|TEMP)$/i.test(dir[dir.length - 1])) dir.pop();   // a device folder names nothing
+      return dir.length ? 'from ' + dir[dir.length - 1] : 'from a folder';
+    }
+    if (o.folder) return 'from ' + o.folder;
+    if (o.type === 'new') return o.copyOf ? 'copy of ' + o.copyOf : 'new program';
+    return 'imported file';
+  }
+
+  /* The programs whose source is not their library's own, name -> text; the
+   * rest would only repeat what the library picker says. programs: name ->
+   * {origin}. A robot's library is its own address; a backup's is wherever
+   * most of it came from (it may have been renamed since); Local files has no
+   * source of its own, so there it shows only once they are mixed. */
+  function foreignSources(programs, kind, ip) {
+    var src = {}, count = {}, own = null, out = {}, names = Object.keys(programs);
+    names.forEach(function (n) {
+      src[n] = sourceOf(programs[n].origin);
+      count[src[n]] = (count[src[n]] || 0) + 1;
+    });
+    if (kind === 'robot') own = 'from ' + ip;
+    else if (kind === 'backup' || Object.keys(count).length === 1) {
+      own = Object.keys(count).sort(function (a, b) { return count[b] - count[a]; })[0];
+    }
+    names.forEach(function (n) {
+      var plain = kind === 'local' && (src[n] === 'imported file' || src[n] === 'new program');
+      if (src[n] !== own && !plain) out[n] = src[n];
+    });
+    return out;
+  }
+
+  var api = { open: open, merge: merge, valuesFor: valuesFor, foreignSources: foreignSources };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   global.LibStore = api;
 })(typeof window !== 'undefined' ? window : globalThis);

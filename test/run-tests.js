@@ -1519,6 +1519,22 @@ require('./dac-tests.js').run(check);
   check(v.live && v.error === 'timeout' && v.rows === A.ioState, 'values: a failed re-read keeps the rows and says so');
 }
 
+// ---- sidebar: a program's source shows only when it is not the library's own ----
+{
+  const { foreignSources } = require('../js/libstore.js');
+  const set = (o) => Object.fromEntries(Object.entries(o).map(([n, origin]) => [n, { origin }]));
+  const rob = (ip) => ({ type: 'robot', ip }), dir = (p) => ({ type: 'dir', path: p });
+  let f = foreignSources(set({ A: rob('10.0.0.1'), B: rob('10.0.0.2'), C: { type: 'upload' }, D: { type: 'new', copyOf: 'A' } }), 'robot', '10.0.0.1');
+  check(JSON.stringify(f) === JSON.stringify({ B: 'from 10.0.0.2', C: 'imported file', D: 'copy of A' }), 'source: a robot library marks only what came from elsewhere');
+  f = foreignSources(set({ A: dir('C:\\bk\\CELL\\MD\\A.LS'), B: dir('C:\\bk\\CELL\\MD\\B.LS'), C: dir('D:/loose/C.LS') }), 'backup');
+  check(JSON.stringify(f) === JSON.stringify({ C: 'from loose' }), 'source: a backup library takes most of its programs as its own');
+  f = foreignSources(set({ A: rob('10.0.0.1'), B: rob('10.0.0.1') }), 'local');
+  check(!Object.keys(f).length, 'source: one source throughout Local files is not repeated');
+  f = foreignSources(set({ A: rob('10.0.0.1'), B: { type: 'upload' } }), 'local');
+  check(JSON.stringify(f) === JSON.stringify({ A: 'from 10.0.0.1' }), 'source: mixed Local files say which came from a robot');
+  check(!Object.keys(foreignSources({}, 'backup')).length, 'source: an empty library is fine');
+}
+
 // checks that need an await (KCL reads) were queued as promises
 Promise.all(global.__async || []).catch((e) => { check(false, 'async check threw: ' + (e && e.stack || e)); }).then(() => {
   console.log('');
