@@ -1779,8 +1779,8 @@ h3.sec-toggle:hover { color: var(--accent); }
 
 /* Registers & I/O tab: the same segment buttons as the sidebar, sized for a
    full-width pane rather than a 240px rail. */
-.data-seg { padding: 2px 0 8px; gap: 4px; max-width: 420px; }
-.data-seg .ds-segbtn { padding: 4px 10px; font-size: 12.5px; }
+.data-seg { padding: 2px 0 8px; gap: 4px; max-width: 600px; }
+.data-seg .ds-segbtn { padding: 4px 10px; font-size: 12.5px; white-space: nowrap; }
 .data-table td.n .xref-link {
   background: none; border: 0; padding: 0; cursor: pointer;
   color: var(--reg); font-size: 12.5px;
