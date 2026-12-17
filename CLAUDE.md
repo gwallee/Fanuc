@@ -127,7 +127,9 @@ TP; keep UI text terse, prefer code over prose, colors over bold.
 - Program libraries live in IndexedDB through `js/libstore.js` (`libs`, opened
   before `init()`; memory copy, so reads stay synchronous); only view/sim/prefs
   keys are localStorage. A failed write must show (`paintUnsaved`), never be
-  swallowed.
+  swallowed. The registers/PR/SR/I-O last read for each library sit beside it in
+  a database of their own (`vals`); tables take them only through `valuesOf()`
+  (`LibStore.valuesFor`), and only a `live` one may be edited.
 - Sidebar/library is per-robot (`setLibrary`); slow importers capture
   `libGen` and drop results after a switch. A robot you only have a backup
   of gets `backup:<name>` — the name IS the id, so rename moves the stored

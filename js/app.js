@@ -325,6 +325,14 @@
     if (!regs && dx && dx.registers) { regs = dx.registers; source = dx.source; }
     if (!io && dx && dx.io) { io = dx.io; source = source || dx.source; }
     if (!posregs && dx && dx.posregs) { posregs = dx.posregs; source = source || dx.source; }
+    /* With neither, the last values kept for this library. Not while its own
+     * robot is answering: a read still on its way must not be stood in for. */
+    if (!robotLib() || state.robot.error) {
+      var kept = savedVals();
+      if (!regs && kept.registers) { regs = kept.registers.rows; source = source || kept.registers.from; }
+      if (!io && kept.io) { io = kept.io.rows.filter(function (p) { return p.comment; }); source = source || kept.io.from; }
+      if (!posregs && kept.posregs) { posregs = kept.posregs.rows; source = source || kept.posregs.from; }
+    }
     if (!regs && !io && !posregs) return null;
     return { registers: regs || [], io: io || [], posregs: posregs || [], source: source };
   }
@@ -617,7 +625,7 @@
    * register refreshes, so the Path panel judges the slots the pendant has now
    * (a window re-taught on the pendant used to disagree with the page until
    * someone pressed Read). One GET of ~64 KB; a quiet read toasts only a failure. */
-  function kclLibrary() { return !!(state.server && state.robot.ip && state.library === state.robot.ip); }
+  function kclLibrary() { return !!(state.server && robotLib()); }
 
   function robotLabel() {
     var n = (state.knownRobots || []).filter(function (x) { return x.ip === state.robot.ip; }).map(function (x) { return x.name; })[0];
@@ -1034,6 +1042,7 @@
    * points at it. */
   function moveLibKeys(id, next) {
     libs.move(id, next);
+    vals.move(id, next);
     try {
       var view = localStorage.getItem(viewKey(id));
       if (view !== null) localStorage.setItem(viewKey(next), view);
@@ -1065,6 +1074,7 @@
     // would write the very keys we are about to remove straight back
     if (state.library === id) setLibrary(LOCAL_LIB, { force: true });
     libs.remove(id);
+    vals.remove(id);
     try {
       localStorage.removeItem(viewKey(id));
       localStorage.removeItem(SIM_PREFIX + id);
@@ -1082,7 +1092,70 @@
     try { channel = new BroadcastChannel('fanuc-tp-studio.libraries'); } catch (e) { /* other tabs catch up on reload */ }
     splitOldLibrary();
     return window.LibStore.open({ prefix: STORE_PREFIX, indexedDB: idb, localStorage: ls, channel: channel, onStatus: paintUnsaved })
-      .then(function (s) { libs = s; });
+      .then(function (s) { libs = s; return openVals(idb); });
+  }
+
+  /* ---- last-read values ----
+   * The registers, PRs, SRs and I/O last read for each library, from its robot
+   * or its backup folder, so a switch shows that library's own values without a
+   * read. A database of its own: libs.ids() is the list of libraries. Without
+   * IndexedDB they last only as long as the page — never localStorage, which
+   * the programs need. */
+  var vals = null, savedCache = null;
+
+  function openVals(idb) {
+    var none = { length: 0, key: function () { return null; }, getItem: function () { return null; }, setItem: function () {}, removeItem: function () {} };
+    var channel = null, warned = false;
+    try { channel = new BroadcastChannel('fanuc-tp-studio.values'); } catch (e) { /* other tabs catch up on reload */ }
+    return window.LibStore.open({ db: 'fanuc-tp-studio-values', prefix: 'fanuc-tp-studio.values.v1.', indexedDB: idb, localStorage: none, channel: channel,
+      onStatus: function (e) {
+        if (e && !warned) toast('This browser could not save the last-read values: ' + (e.message || e.name || e), 7000);
+        warned = !!e;
+      } }).then(function (s) { vals = s; });
+  }
+
+  /* Parsed once per library: this is asked on every repaint. */
+  function savedVals() {
+    if (!savedCache || savedCache.lib !== state.library) savedCache = { lib: state.library, v: (vals && vals.get(state.library)) || {} };
+    return savedCache.v;
+  }
+
+  function saveVals(lib, kinds) {
+    var v = vals.get(lib) || {};
+    Object.keys(kinds).forEach(function (k) { v[k] = kinds[k]; });
+    vals.put(lib, v);
+    if (savedCache && savedCache.lib === lib) savedCache = null;
+  }
+
+  /* What the robot object holds for one kind, kept for its library: after a
+   * read (at = now), or after a rename or R[n] write changed a row of it. */
+  function keepRobotVals(robot, kind, at) {
+    var rows = kind === 'io' ? robot.ioState : robot[kind];
+    if (!rows || rows.error) return;
+    if (!robot.readAt) robot.readAt = {};
+    if (at) robot.readAt[kind] = at;
+    var one = {};
+    one[kind] = { at: robot.readAt[kind] || Date.now(), from: 'robot ' + robot.ip, rows: rows };
+    saveVals(robot.ip, one);
+  }
+
+  function valKind(type) { return type === 'R' ? 'registers' : type === 'PR' ? 'posregs' : type === 'SR' ? 'strregs' : 'io'; }
+
+  /* The library on screen is the connected robot's own: the only one its
+   * values may be shown in, or written from. */
+  function robotLib() { return !!state.robot.ip && state.library === state.robot.ip; }
+
+  function valuesOf(kind) { return window.LibStore.valuesFor(kind, state.library, state.robot, state.dirExtern, savedVals()); }
+
+  /* "robot 10.5.6.123 · read 14:03:22", or "last read from robot … · 12/16/2026 14:03" */
+  function valSource(v) {
+    if (!v.source) return 'no controller data';
+    var robot = /^robot /.test(v.source), when = '';
+    if (v.at && robot) {
+      var d = new Date(v.at), today = d.toDateString() === new Date().toDateString();
+      when = ' · ' + (v.live ? 'read ' : '') + (today ? '' : d.toLocaleDateString() + ' ') + d.toLocaleTimeString();
+    }
+    return (robot && !v.live ? 'last read from ' : 'from ') + v.source + when;
   }
 
   /* A library that could not be written is gone at the next switch or reload,
@@ -1386,8 +1459,8 @@
      * not a pile of files: it gets its own library, the same one the bridge
      * would open that backup into. Loose .LS files still land where the user
      * already is. The browser hands over no filesystem path, so this library
-     * has no folder to re-read register names from later — unlike one opened
-     * through the bridge. */
+     * has no folder to re-read its values from later, unlike one opened
+     * through the bridge: it shows the copy kept with it (savedVals). */
     var fo = null;
     for (var i = 0; i < all.length && !fo; i++) fo = folderOf(all[i]);
     if (fo && looksLikeBackup(all.map(function (f) { return f.name; }))) {
@@ -1399,32 +1472,19 @@
     var gen = libGen;
     if (fo && looksLikeBackup(all.map(function (f) { return f.name; }))) {
       var intoLib = state.library;
-      readBackupInfo(all, function (f) {
+      // it may already be open through the bridge, from the same folder: these
+      // are the same files, so this read simply takes over
+      readExternFiles(all, fo.folder, intoLib, function (f) {
         return new Promise(function (resolve, reject) {
           var reader = new FileReader();
-          reader.onload = function () { resolve(String(reader.result)); };
+          reader.onload = function () { resolve(P.unwrapMd(String(reader.result))); };
           reader.onerror = function () { reject(new Error('Could not read ' + f.name)); };
           reader.readAsText(f);
         });
-      }).then(function (info) {
-        if (gen !== libGen || !info) return;
-        // The same backup may already be open through the bridge, with
-        // register names this picker cannot read: add to it, never replace.
-        var dx = state.dirExtern;
-        if (!dx || dx.lib !== intoLib) dx = { lib: intoLib, source: 'backup ' + fo.folder, registers: null, io: null, posregs: null };
-        dx.info = info;
-        state.dirExtern = dx;
-        render();
-      });
-      if (SK) SK.readBundle(all, function (f) {
-        return new Promise(function (resolve, reject) {
-          var reader = new FileReader();
-          reader.onload = function () { resolve(String(reader.result)); };
-          reader.onerror = function () { reject(new Error('Could not read ' + f.name)); };
-          reader.readAsText(f);
-        });
-      }, 'backup ' + fo.folder).then(function (b) {
-        if (gen !== libGen || !adoptSim(intoLib, b)) return;
+      }).then(function (ex) {
+        if (gen !== libGen || !ex) return;
+        state.dirExtern = ex;
+        adoptSim(intoLib, ex.sim);
         rebuildDerived();
         render();
       });
@@ -2344,6 +2404,7 @@
     }).catch(function (e) {
       if (state.robot !== robot) return;
       state.robot.error = e.message;
+      rebuildDerived();          // its library falls back to the last-read names
       render();
     });
   }
@@ -2397,40 +2458,49 @@
   function rereading(v) { return v && v.error ? null : v; }
 
   function loadRobotRegisters() {
-    var ip = state.robot.ip;
-    state.robot.registers = rereading(state.robot.registers);
+    var robot = state.robot, ip = robot.ip;
+    robot.registers = rereading(robot.registers);
     api('/api/robot/file?ip=' + encodeURIComponent(ip) + '&name=NUMREG.VA' + ftpQS(), ROBOT_READ).then(function (b) {
-      state.robot.registers = VA.parseNumreg(b.content);
-      state.robot.loadedAt = new Date();
+      robot.registers = VA.parseNumreg(b.content);
+      keepRobotVals(robot, 'registers', Date.now());
+      if (state.robot !== robot) return;   // connected to another since
+      robot.loadedAt = new Date();
       rebuildDerived();
       robotDataLoaded();
     }).catch(function (e) {
-      state.robot.registers = { error: e.message };
+      robot.registers = { error: e.message };
+      if (state.robot !== robot) return;
       robotDataLoaded();
     });
   }
 
   function loadRobotPosregs() {
-    var ip = state.robot.ip;
-    state.robot.posregs = rereading(state.robot.posregs);
+    var robot = state.robot, ip = robot.ip;
+    robot.posregs = rereading(robot.posregs);
     api('/api/robot/file?ip=' + encodeURIComponent(ip) + '&name=POSREG.VA' + ftpQS(), ROBOT_READ).then(function (b) {
-      state.robot.posregs = VA.parsePosreg(b.content);
+      robot.posregs = VA.parsePosreg(b.content);
+      keepRobotVals(robot, 'posregs', Date.now());
+      if (state.robot !== robot) return;   // connected to another since
       rebuildDerived();
       robotDataLoaded();
     }).catch(function (e) {
-      state.robot.posregs = { error: e.message };
+      robot.posregs = { error: e.message };
+      if (state.robot !== robot) return;
       robotDataLoaded();
     });
   }
 
   function loadRobotStrregs() {
-    var ip = state.robot.ip;
-    state.robot.strregs = rereading(state.robot.strregs);
+    var robot = state.robot, ip = robot.ip;
+    robot.strregs = rereading(robot.strregs);
     api('/api/robot/file?ip=' + encodeURIComponent(ip) + '&name=STRREG.VA' + ftpQS(), ROBOT_READ).then(function (b) {
-      state.robot.strregs = VA.parseStrreg(b.content);
+      robot.strregs = VA.parseStrreg(b.content);
+      keepRobotVals(robot, 'strregs', Date.now());
+      if (state.robot !== robot) return;   // connected to another since
       robotDataLoaded();
     }).catch(function (e) {
-      state.robot.strregs = { error: e.message };
+      robot.strregs = { error: e.message };
+      if (state.robot !== robot) return;
       robotDataLoaded();
     });
   }
@@ -2456,7 +2526,7 @@
   };
 
   function canRename(type) {
-    return !!(state.server && state.robot.ip && COMMENT_MAX[type]);
+    return !!(state.server && robotLib() && COMMENT_MAX[type]);
   }
 
   /* A table cell holding a renameable comment. `apply` writes the new text
@@ -2497,14 +2567,16 @@
       busy = true;
       inp.disabled = true;
       settle('busy', 'renaming…');
+      var robot = state.robot;
       postJSON('/api/robot/comment', {
-        ip: state.robot.ip, type: type, index: index, text: text,
+        ip: robot.ip, type: type, index: index, text: text,
         user: state.robot.ftpUser || undefined, pass: state.robot.ftpPass || undefined
       }).then(function (b) {
         if (!b.ok) throw new Error(b.error || 'the controller did not take the rename');
         was = b.comment;
         inp.value = was;
         apply(was);
+        keepRobotVals(robot, valKind(type));
         rebuildDerived();          // labels feed the checks and the xref
         settle('ok', b.verified ? 'renamed' : 'sent');
         if (!b.verified && b.verifyError) {
@@ -2533,7 +2605,7 @@
    * confirmed by name and old → new value, sent once, and proven by reading
    * NUMREG.VA back. */
   function canWriteRegs() {
-    return !!(state.server && state.robot.ip && state.robot.registers && !state.robot.registers.error);
+    return !!(state.server && robotLib() && state.robot.registers && !state.robot.registers.error);
   }
 
   function robotRegister(index) {
@@ -2560,13 +2632,15 @@
       done(false);
       return;
     }
+    var robot = state.robot;
     postJSON('/api/robot/regvalue', {
-      ip: state.robot.ip, index: index, value: v,
+      ip: robot.ip, index: index, value: v,
       user: state.robot.ftpUser || undefined, pass: state.robot.ftpPass || undefined
     }).then(function (b) {
       // show what the controller holds; only an unconfirmed write shows what was sent
       if (r && typeof b.stored === 'number') r.value = b.stored;
       else if (r && b.ok) r.value = parseFloat(v);
+      keepRobotVals(robot, 'registers');
       if (!b.ok) throw new Error(b.error || 'the controller did not take the value');
       if (!b.verified && b.verifyError) toast('Sent ' + key + ' = ' + v + ' — but could not read it back to confirm: ' + b.verifyError);
       else toast(key + ' = ' + b.stored, 2500);
@@ -2639,39 +2713,44 @@
   }
 
   function loadRobotIO() {
-    var ip = state.robot.ip;
-    state.robot.rawIO = rereading(state.robot.rawIO);
-    state.robot.ioLoading = true;   // the data sidebar asks once, not on every repaint
+    var robot = state.robot, ip = robot.ip;
+    robot.rawIO = rereading(robot.rawIO);
+    robot.ioLoading = true;   // the data sidebar asks once, not on every repaint
     // IOSTATE.DG carries live state + comments in ASCII (DIOCFGSV.IO is binary
     // on many controllers)
     api('/api/robot/file?ip=' + encodeURIComponent(ip) + '&name=IOSTATE.DG' + ftpQS(), ROBOT_READ).then(function (b) {
       var points = VA.parseIOState(b.content);
       if (!points.length) throw new Error('IOSTATE.DG had no readable points');
-      state.robot.ioState = points;
-      state.robot.rawIO = null;
-      state.robot.ioComments = points.filter(function (p) { return p.comment; });
+      robot.ioState = points;
+      robot.rawIO = null;
+      keepRobotVals(robot, 'io', Date.now());
+      robot.ioComments = points.filter(function (p) { return p.comment; });
+      robot.ioLoading = false;
+      if (state.robot !== robot) return;   // connected to another since
       rebuildDerived();
-      state.robot.ioLoading = false;
       robotDataLoaded();
     }).catch(function (e) {
       /* DIOCFGSV.IO stands in for a controller that has no IOSTATE.DG — not
        * for a bridge that never answered, which would only stall again. */
       if (e.message === ROBOT_READ_TIMEOUT_TEXT) {
-        state.robot.rawIO = { error: e.message };
-        state.robot.ioLoading = false;
+        robot.rawIO = { error: e.message };
+        robot.ioLoading = false;
+        if (state.robot !== robot) return;
         robotDataLoaded();
         return;
       }
       api('/api/robot/file?ip=' + encodeURIComponent(ip) + '&name=DIOCFGSV.IO' + ftpQS(), ROBOT_READ).then(function (b) {
-        state.robot.ioState = null;
-        state.robot.rawIO = VA.rawLines(b.content);
-        state.robot.ioComments = VA.parseIOComments(b.content);
+        robot.ioState = null;
+        robot.rawIO = VA.rawLines(b.content);
+        robot.ioComments = VA.parseIOComments(b.content);
+        robot.ioLoading = false;
+        if (state.robot !== robot) return;   // connected to another since
         rebuildDerived();
-        state.robot.ioLoading = false;
         robotDataLoaded();
       }).catch(function (e) {
-        state.robot.rawIO = { error: e.message };
-        state.robot.ioLoading = false;
+        robot.rawIO = { error: e.message };
+        robot.ioLoading = false;
+        if (state.robot !== robot) return;
         robotDataLoaded();
       });
     });
@@ -3032,35 +3111,50 @@
 
   /* Register/I/O names out of one backup folder, tagged with the library
    * they belong to. Resolves to null when the folder carries none. */
-  function readExternFiles(files, dirPath, lib) {
+  function readExternFiles(files, dirPath, lib, read) {
+    read = read || function (file) {
+      return api('/api/dir/file?path=' + encodeURIComponent(file.path)).then(function (f) { return f.content; });
+    };
     var numreg = files.find(function (f) { return /^numreg\.va$/i.test(f.name); });
     var iocfg = files.find(function (f) { return /^diocfgsv\.io$/i.test(f.name); });
     var iostate = files.find(function (f) { return /^iostate\.dg$/i.test(f.name); });
+    var strreg = files.find(function (f) { return /^strreg\.va$/i.test(f.name); });
     var posregVa = files.find(function (f) { return /^posreg\.va$/i.test(f.name); });
-    var extern = { lib: lib, source: 'backup ' + dirPath, registers: null, io: null, posregs: null };
+    var extern = { lib: lib, source: 'backup ' + dirPath, registers: null, io: null, posregs: null, strregs: null };
     var loads = [];
     // the robot's model, frames and start pose, for the simulation
-    if (SK) loads.push(SK.readBundle(files, function (file) {
-      return api('/api/dir/file?path=' + encodeURIComponent(file.path)).then(function (f) { return f.content; });
-    }, 'backup ' + dirPath).then(function (b) { extern.sim = b; }).catch(function () {}));
-    loads.push(readBackupInfo(files, function (file) {
-      return api('/api/dir/file?path=' + encodeURIComponent(file.path)).then(function (f) { return f.content; });
-    }).then(function (info) { extern.info = info; }));
-    if (numreg) loads.push(api('/api/dir/file?path=' + encodeURIComponent(numreg.path)).then(function (f) {
-      extern.registers = VA.parseNumreg(f.content);
+    if (SK) loads.push(SK.readBundle(files, read, 'backup ' + dirPath).then(function (b) { extern.sim = b; }).catch(function () {}));
+    loads.push(readBackupInfo(files, read).then(function (info) { extern.info = info; }));
+    if (numreg) loads.push(read(numreg).then(function (text) {
+      extern.registers = VA.parseNumreg(text);
     }).catch(function () {}));
-    if (posregVa) loads.push(api('/api/dir/file?path=' + encodeURIComponent(posregVa.path)).then(function (f) {
-      extern.posregs = VA.parsePosreg(f.content);
+    if (posregVa) loads.push(read(posregVa).then(function (text) {
+      extern.posregs = VA.parsePosreg(text);
     }).catch(function () {}));
-    if (iostate) loads.push(api('/api/dir/file?path=' + encodeURIComponent(iostate.path)).then(function (f) {
-      extern.io = VA.parseIOState(f.content).filter(function (p) { return p.comment; });
+    if (strreg) loads.push(read(strreg).then(function (text) {
+      extern.strregs = VA.parseStrreg(text);
     }).catch(function () {}));
-    else if (iocfg) loads.push(api('/api/dir/file?path=' + encodeURIComponent(iocfg.path)).then(function (f) {
-      extern.io = VA.parseIOComments(f.content);
+    if (iostate) loads.push(read(iostate).then(function (text) {
+      extern.io = VA.parseIOState(text).filter(function (p) { return p.comment; });
+    }).catch(function () {}));
+    else if (iocfg) loads.push(read(iocfg).then(function (text) {
+      extern.io = VA.parseIOComments(text);
     }).catch(function () {}));
     return Promise.all(loads).then(function () {
+      if (isBackupLib(lib) && state.library === lib) keepBackupVals(extern);   // not one renamed or forgotten meanwhile
       return (extern.registers || extern.io || extern.posregs || extern.info || extern.sim) ? extern : null;
     });
+  }
+
+  /* Kept with the library, for when the folder cannot be read again: moved,
+   * off the network, or picked in the browser (which gives no path). A file
+   * that did not read this time leaves the copy from last time. */
+  function keepBackupVals(extern) {
+    var got = {};
+    ['registers', 'posregs', 'strregs', 'io'].forEach(function (k) {
+      if (extern[k]) got[k] = { at: Date.now(), from: extern.source, rows: extern[k] };
+    });
+    if (Object.keys(got).length) saveVals(extern.lib, got);
   }
 
   function readExtern(dirPath, lib) {
@@ -4616,19 +4710,13 @@
     document.querySelectorAll('.ds-toggle').forEach(function (b) { b.replaceWith(dataSideToggle()); });
   }
 
-  /* What the sidebar can show: robot values first, a backup folder's
-   * otherwise. Every list is keyed the way the analyzer keys its refs —
-   * R[n], PR[n], DI[n] — so "Used" and the caret highlight can look rows up. */
-  function dataSources() {
-    var ex = state.extern || {};
-    var robotRegs = state.robot.registers && !state.robot.registers.error;
-    var robotPrs = state.robot.posregs && !state.robot.posregs.error;
-    return {
-      regs: (robotRegs ? state.robot.registers : ex.registers) || [],
-      prs: (robotPrs ? state.robot.posregs : ex.posregs) || [],
-      io: state.robot.ioState || ex.io || [],
-      source: (robotRegs || robotPrs || state.robot.ioState) ? 'robot ' + state.robot.ip : (ex.source || null)
-    };
+  /* What the sidebar can show: the active library's values (valuesOf). Every
+   * list is keyed the way the analyzer keys its refs — R[n], PR[n], DI[n] —
+   * so "Used" and the caret highlight can look rows up. */
+  function dataSources(seg) {
+    var v = { r: valuesOf('registers'), pr: valuesOf('posregs'), io: valuesOf('io') };
+    var from = v[seg] || [v.r, v.io, v.pr].filter(function (x) { return x.source; })[0] || v.r;
+    return { regs: v.r.rows || [], prs: v.pr.rows || [], io: v.io.rows || [], source: from.source ? valSource(from) : null };
   }
 
   function dsRegRow(r) {
@@ -4725,15 +4813,16 @@
   function dsEmptyText(seg) {
     if (seg === 'used') return 'This program uses no registers or I/O.';
     var r = state.robot;
-    var f = seg === 'r' ? ['NUMREG.VA', r.registers] : seg === 'pr' ? ['POSREG.VA', r.posregs]
-          : ['IOSTATE.DG', r.ioState || r.rawIO];
-    if (state.server && r.ip) {
-      if (seg === 'io' && r.ioLoading) return 'Reading IOSTATE.DG from ' + r.ip + '…';
-      if (f[1] && f[1].error) return 'Could not read ' + f[0] + ': ' + f[1].error;
-      if (!f[1]) return 'Reading ' + f[0] + ' from ' + r.ip + '…';
+    var f = seg === 'r' ? ['NUMREG.VA', 'registers'] : seg === 'pr' ? ['POSREG.VA', 'posregs'] : ['IOSTATE.DG', 'io'];
+    if (state.server && robotLib()) {
+      var v = valuesOf(f[1]);
+      if (v.error) return 'Could not read ' + f[0] + ': ' + v.error;
+      if (v.loading) return 'Reading ' + f[0] + ' from ' + r.ip + '…';
       return f[0] + ' on ' + r.ip + ' has nothing to list.';
     }
-    return 'No controller data. Connect to a robot, or open a backup folder holding ' + f[0] + '.';
+    if (isBackupLib(state.library)) return 'This backup has no ' + f[0] + '.';
+    return state.library === LOCAL_LIB ? 'No controller data. Connect to a robot, or open a backup folder holding ' + f[0] + '.'
+      : f[0] + ' has not been read for this library yet. Connect to ' + libLabel(state.library) + ' to read it.';
   }
 
   function renderDataSide() {
@@ -4749,9 +4838,9 @@
      * on demand. The sidebar is a demand too: the first time it needs I/O
      * from a connected robot, read it (once; the result repaints this). */
     var r0 = state.robot;
-    if ((seg === 'io' || seg === 'used') && state.server && r0.ip &&
+    if ((seg === 'io' || seg === 'used') && state.server && robotLib() && !r0.error &&
         !r0.ioState && !r0.rawIO && !r0.ioLoading) loadRobotIO();
-    var src = dataSources();
+    var src = dataSources(seg);
 
     var segBar = h('div', { class: 'ds-seg', role: 'tablist' });
     DS_SEGS.forEach(function (s) {
@@ -4775,7 +4864,7 @@
 
     // I/O is the one table connecting does not read: its own button, the
     // Robot tab's wording, re-reading IOSTATE.DG alone
-    if (seg === 'io' && state.server && r0.ip) {
+    if (seg === 'io' && state.server && robotLib()) {
       var haveIO = !!(r0.ioState || r0.rawIO);
       var readBtn = h('button', {
         class: 'btn subtle',
@@ -4824,9 +4913,9 @@
     applyFilter();
 
     var foot = h('div', { class: 'ds-foot' }, [
-      h('span', { class: 'muted', text: src.source ? 'from ' + src.source : 'no controller data' })
+      h('span', { class: 'muted', text: src.source || 'no controller data' })
     ]);
-    if (state.server && state.robot.ip) {
+    if (state.server && robotLib()) {
       foot.appendChild(h('button', {
         class: 'btn subtle', text: 'Refresh', title: 'Re-read registers, PRs and I/O from ' + state.robot.ip,
         onclick: function () {
@@ -11116,22 +11205,16 @@
    * filter matches. `live` is false for a backup, which is what greys the
    * value column — a saved number is not a live one. */
   function dataRows(seg) {
-    var r0 = state.robot, ex = state.extern || {};
+    var r0 = state.robot;
     // the tab is useful with a robot and no programs loaded at all, and the
     // xref only exists once there are programs to build it from
     var x = state.xref || { registers: {}, posRegs: {}, io: {} };
-    var fromRobot = function (v) { return v && !v.error ? v : null; };
-    var regs = fromRobot(r0.registers) || (ex.registers && ex.registers.length ? ex.registers : null);
-    var live = !!fromRobot(r0.registers) || !!r0.ioState;
-    var src = (fromRobot(r0.registers) || r0.ioState || fromRobot(r0.posregs))
-      ? 'robot ' + r0.ip : (ex.source || null);
-    var out = { rows: [], source: src, live: live, error: null, loading: false, file: null };
+    var v = valuesOf(seg === 'r' ? 'registers' : seg === 'pr' ? 'posregs' : seg === 'sr' ? 'strregs' : 'io');
+    var out = { rows: [], source: valSource(v), live: v.live, error: v.error, loading: v.loading, file: null };
     DATA_SEGS.forEach(function (s) { if (s[0] === seg) out.file = s[2]; });
 
     if (seg === 'r') {
-      if (r0.ip && r0.registers && r0.registers.error) out.error = r0.registers.error;
-      else if (r0.ip && !r0.registers) out.loading = true;
-      (regs || []).forEach(function (r) {
+      (v.rows || []).forEach(function (r) {
         out.rows.push({
           key: 'R[' + r.index + ']', type: 'R', index: r.index, row: r,
           value: String(r.value), vcls: 'tok-num',
@@ -11140,9 +11223,7 @@
         });
       });
     } else if (seg === 'pr') {
-      var prs = fromRobot(r0.posregs) || (ex.posregs && ex.posregs.length ? ex.posregs : null);
-      if (r0.ip && r0.posregs && r0.posregs.error) out.error = r0.posregs.error;
-      else if (r0.ip && !r0.posregs) out.loading = true;
+      var prs = v.rows;
       (prs || []).forEach(function (r) {
         // a controller holds hundreds of untaught PRs; an unnamed one is
         // noise until someone claims it, and "Show empty" is how they do
@@ -11161,10 +11242,7 @@
         });
       });
     } else if (seg === 'sr') {
-      var srs = fromRobot(r0.strregs);
-      if (r0.ip && r0.strregs && r0.strregs.error) out.error = r0.strregs.error;
-      else if (r0.ip && !r0.strregs) out.loading = true;
-      (srs || []).forEach(function (r) {
+      (v.rows || []).forEach(function (r) {
         out.rows.push({
           key: 'SR[' + r.index + ']', type: 'SR', index: r.index, row: r,
           value: r.value, vcls: '', comment: r.comment,
@@ -11177,10 +11255,7 @@
        * buried the I/O and were themselves hard to find; the handful of
        * groups sat below every DI and DO. Same read, split by type: flags
        * and groups have their own segments, I/O is everything else. */
-      var io = r0.ioState || (ex.io && ex.io.length ? ex.io : null);
-      if (r0.ip && r0.rawIO && r0.rawIO.error) out.error = r0.rawIO.error;
-      else if (r0.ioLoading) out.loading = true;
-      (io || []).forEach(function (p) {
+      (v.rows || []).forEach(function (p) {
         if (ioSegOf(p.type) !== seg) return;
         out.rows.push({
           key: p.type + '[' + p.index + ']', type: p.type, index: p.index, row: p,
@@ -11216,13 +11291,13 @@
     /* Connecting reads registers and PRs but not I/O — that is the Robot
      * tab's on-demand read. Opening this tab on I/O is the same demand, so
      * make it once and let the reply repaint. */
-    if (isIoSeg(seg) && state.server && r0.ip && !r0.ioState && !r0.rawIO && !r0.ioLoading) loadRobotIO();
+    if (isIoSeg(seg) && state.server && robotLib() && !r0.error && !r0.ioState && !r0.rawIO && !r0.ioLoading) loadRobotIO();
 
     pane.appendChild(h('div', { class: 'code-toolbar' }, [
       h('span', { class: 'title', text: 'Registers & I/O' }),
-      h('span', { class: 'muted', text: d.source ? 'from ' + d.source : 'no controller data' }),
+      h('span', { class: 'muted', text: d.source }),
       h('span', { style: 'flex:1' }),
-      state.server && r0.ip ? h('button', {
+      state.server && robotLib() ? h('button', {
         class: 'btn subtle', text: d.loading ? 'Reading…' : 'Refresh ' + d.file,
         title: 'Re-read ' + d.file + ' from ' + r0.ip,
         onclick: function () { dataRefresh(seg); render(); }
@@ -11278,13 +11353,13 @@
     pane.appendChild(bar);
 
     if (d.error) {
-      pane.appendChild(h('p', { class: 'muted', text: 'Could not read ' + d.file + ': ' + d.error }));
-      return;
+      pane.appendChild(h('p', { class: 'muted', text: 'Could not read ' + d.file + ': ' + d.error + (d.rows.length ? ' — showing the last good read.' : '') }));
+      if (!d.rows.length) return;
     }
     /* IOSTATE.DG the parser could not make rows of is still worth showing:
      * the two-column FLG layout and other pendant variants turn up on real
      * controllers, and the raw listing answers the question anyway. */
-    if (isIoSeg(seg) && !r0.ioState && r0.rawIO && r0.rawIO.length) {
+    if (isIoSeg(seg) && robotLib() && !r0.ioState && r0.rawIO && r0.rawIO.length) {
       pane.appendChild(h('p', { class: 'muted', text: 'IOSTATE.DG did not parse into rows on this controller — here is the listing as the robot wrote it.' }));
       var pre = h('div', { class: 'codebox io-raw' });
       pane.appendChild(pre);
@@ -11365,10 +11440,10 @@
             title: 'Cross-reference ' + r.key,
             onclick: function () { crossRefToken(r.key); }
           })]),
-          seg === 'r' ? regValueCell(r.row)
+          seg === 'r' && d.live ? regValueCell(r.row)
             : h('td', { class: 'n val' }, [valueSpan(r)]),
           seg === 'pr' ? h('td', { class: 'n', text: r.note }) : null,
-          commentCell(r.type, r.index, r.comment, r.apply),
+          d.live ? commentCell(r.type, r.index, r.comment, r.apply) : h('td', { class: 'cmt-cell', text: r.comment || '' }),
           seg === 'pr' && state.prReport ? prReachCell(r, draw) : null,
           compact ? null : used
         ]));
@@ -11381,9 +11456,10 @@
         wrap.appendChild(h('p', { class: 'muted', text: 'Showing first ' + DATA_CAP + ' of ' + hits.length + ' — use the filter to narrow.' }));
       }
       var foot = [];
-      if (!canRename(seg === 'io' ? 'DO' : seg === 'g' ? 'GO' : seg.toUpperCase())) {
-        foot.push(state.server && r0.ip
-          ? 'Renaming needs the controller’s comment tool (/KAREL/COMMAIN) over HTTP.'
+      if (!d.live || !canRename(seg === 'io' ? 'DO' : seg === 'g' ? 'GO' : seg.toUpperCase())) {
+        foot.push(state.server && r0.ip && !r0.error && !robotLib()
+          ? 'The connected robot is ' + r0.ip + ': its values show, and can be edited, in its own library only.'
+          : state.server && robotLib() ? 'These can be edited once ' + d.file + ' has been read from the robot.'
           : 'Connect to the robot (Robot tab) to rename, or to set an R[n] value.');
       } else {
         foot.push('Type in Name to rename on the controller — it is written when you leave the field, then read back to prove it landed.');
@@ -11452,7 +11528,7 @@
     if (d.loading) return 'Reading ' + d.file + ' from the robot…';
     if (d.rows.length) return 'Nothing matches the filter.';
     if (!state.server) return 'Register and I/O values come from a robot (needs the bridge) or from a backup folder with ' + d.file + ' in it.';
-    if (!state.robot.ip) return 'Connect to a robot on the Robot tab, or open a backup folder that has ' + d.file + ' in it.';
+    if (!robotLib()) return dsEmptyText(seg === 'r' || seg === 'pr' ? seg : 'io').replace('IOSTATE.DG', d.file);
     if (seg === 'sr') return 'This controller reports no string registers — without the string-register option there is no STRREG.VA.';
     if (seg === 'g' && state.robot.ioState) return 'This robot lists no group inputs or outputs in ' + d.file + '.';
     return 'The robot returned no rows from ' + d.file + '.';

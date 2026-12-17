@@ -1497,6 +1497,28 @@ require('./dac-tests.js').run(check);
   })());
 }
 
+// ---- whose register and I/O values stand beside a library ----
+{
+  const { valuesFor } = require('../js/libstore.js');
+  const A = { ip: '10.0.0.1', registers: [{ index: 1, value: 1 }], ioState: [{ type: 'DI', index: 1, state: 'ON' }], posregs: null, readAt: { io: 5 } };
+  const dx = { lib: 'backup:B', source: 'backup C:\\B', registers: [{ index: 1, value: 2 }], io: [{ type: 'DI', index: 1, state: 'OFF' }] };
+  const kept = { io: { at: 3, from: 'robot 10.0.0.2', rows: [{ type: 'DI', index: 1, state: 'OFF' }] } };
+  let v = valuesFor('io', '10.0.0.1', A, null, kept);
+  check(v.live && v.rows === A.ioState && v.source === 'robot 10.0.0.1' && v.at === 5, 'values: the connected robot speaks for its own library');
+  v = valuesFor('io', 'backup:B', A, dx, {});
+  check(!v.live && v.rows === dx.io && v.source === dx.source && !v.loading && !v.error, 'values: a backup library shows its folder, not the connected robot');
+  v = valuesFor('io', '10.0.0.2', A, dx, kept);
+  check(!v.live && v.rows === kept.io.rows && v.at === 3 && v.source === 'robot 10.0.0.2', 'values: another robot\'s library shows what was last read from it');
+  v = valuesFor('registers', '10.0.0.2', A, dx, kept);
+  check(v.rows === null && v.source === null && !v.live, 'values: nothing kept shows nothing, never the connected robot\'s');
+  v = valuesFor('posregs', '10.0.0.1', A, null, {});
+  check(v.loading && !v.rows, 'values: a read still out is loading');
+  v = valuesFor('io', '10.0.0.1', { ip: '10.0.0.1', error: 'no route', ioState: null }, null, kept);
+  check(!v.live && v.error === 'no route' && v.rows === kept.io.rows, 'values: an unreachable robot falls back to the kept copy, not live');
+  v = valuesFor('io', '10.0.0.1', Object.assign({}, A, { rawIO: { error: 'timeout' } }), null, kept);
+  check(v.live && v.error === 'timeout' && v.rows === A.ioState, 'values: a failed re-read keeps the rows and says so');
+}
+
 // checks that need an await (KCL reads) were queued as promises
 Promise.all(global.__async || []).catch((e) => { check(false, 'async check threw: ' + (e && e.stack || e)); }).then(() => {
   console.log('');

@@ -33,7 +33,7 @@
     return JSON.stringify(out);
   }
 
-  /* opts: { prefix, indexedDB, localStorage, channel, timeout,
+  /* opts: { prefix, db (its name, if not the programs'), indexedDB, localStorage, channel, timeout,
    *         onStatus(error|null) }. Resolves to the store, never rejects. */
   function open(opts) {
     var idb = opts.indexedDB, ls = opts.localStorage, channel = opts.channel;
@@ -49,7 +49,7 @@
       return new Promise(function (resolve, reject) {
         var late = false;
         var timer = setTimeout(function () { late = true; reject(new Error('IndexedDB did not answer')); }, opts.timeout || 5000);
-        var req = idb.open(DB_NAME, 1);
+        var req = idb.open(opts.db || DB_NAME, 1);
         req.onupgradeneeded = function () { req.result.createObjectStore(TABLE); };
         req.onerror = function () { clearTimeout(timer); reject(req.error || new Error('IndexedDB would not open')); };
         req.onsuccess = function () {
@@ -182,7 +182,33 @@
     }).then(function () { return store; });
   }
 
-  var api = { open: open, merge: merge };
+  /* Which register / I-O values stand beside a library, and where they come
+   * from. A connected robot speaks for its own library only: its values on
+   * another robot's programs are plausible, wrong and silent. Otherwise the
+   * backup folder just read (dirExtern), else the last values kept for this
+   * library. live = the robot's own, the only ones that may be edited.
+   * kind: 'registers' | 'posregs' | 'strregs' | 'io'. */
+  function valuesFor(kind, library, robot, dirExtern, saved) {
+    var out = { rows: null, live: false, source: null, at: null, error: null, loading: false };
+    if (robot && robot.ip && robot.ip === library) {
+      var got = kind === 'io' ? robot.ioState : robot[kind];
+      if (got && !got.error) {
+        out.rows = got;
+        out.live = true;
+        out.source = 'robot ' + robot.ip;
+        out.at = (robot.readAt && robot.readAt[kind]) || null;
+      }
+      out.error = (kind === 'io' ? robot.rawIO && robot.rawIO.error : got && got.error) || (!out.rows && robot.error) || null;
+      out.loading = kind === 'io' ? !!robot.ioLoading : !got && !out.error;
+    }
+    if (out.rows) return out;
+    var dx = dirExtern && dirExtern.lib === library ? dirExtern : null, kept = saved && saved[kind];
+    if (dx && dx[kind] && dx[kind].length) { out.rows = dx[kind]; out.source = dx.source; }
+    else if (kept && kept.rows && kept.rows.length) { out.rows = kept.rows; out.source = kept.from; out.at = kept.at; }
+    return out;
+  }
+
+  var api = { open: open, merge: merge, valuesFor: valuesFor };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   global.LibStore = api;
 })(typeof window !== 'undefined' ? window : globalThis);
