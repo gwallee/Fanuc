@@ -313,8 +313,10 @@ button { font: inherit; }
   border-top: 1px solid var(--line);
   padding: 7px 12px;
   display: flex;
-  gap: 8px;
+  flex-wrap: wrap;   /* three buttons do not fit one row: the third takes a second, none breaks its label */
+  gap: 6px 8px;
 }
+.sidebar .footer .btn { white-space: nowrap; }
 
 /* ---------- main ---------- */
 .main {

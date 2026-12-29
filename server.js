@@ -728,6 +728,39 @@ async function handleApi(req, res, u) {
     return;
   }
 
+  /* A library written out as NAME.LS files, and the folder opened on this
+   * PC's desktop. The page sends the programs (in batches, to stay under
+   * MAX_BODY); the last batch carries every name (`all`) and `open`. This PC's
+   * own page only: it writes to this user's disk and opens a window here. */
+  if (u.pathname === '/api/library/folder' && req.method === 'POST') {
+    if (!localCaller(req)) return fail(res, 403, 'a library is written to a folder from the page on this PC only');
+    let payload;
+    try { payload = JSON.parse(await readBody(req)); } catch (e) { return fail(res, 400, 'invalid JSON body'); }
+    const folder = libraryFolderName(payload && payload.library);
+    if (!folder) return fail(res, 400, 'missing library name');
+    const dir = path.join(LIBRARY_DIR, folder);
+    if (path.dirname(dir) !== LIBRARY_DIR) return fail(res, 400, 'not a library name: ' + folder);
+    const bad = ensureDir(dir);
+    if (bad) return fail(res, 500, bad);
+    const skipped = [];
+    let written = 0;
+    for (const f of Array.isArray(payload.files) ? payload.files : []) {
+      const name = f && typeof f.name === 'string' ? f.name : '';
+      if (!libraryFileName(name) || typeof f.content !== 'string') { skipped.push(name.slice(0, 40)); continue; }
+      try { fs.writeFileSync(path.join(dir, name + '.LS'), f.content, 'utf8'); written++; }
+      catch (e) { return fail(res, 500, 'could not write ' + path.join(dir, name + '.LS') + ': ' + e.message); }
+    }
+    /* What else is in the folder: a program removed from the library since
+     * the last time is still a file here. Said, never deleted. */
+    let extra = [];
+    if (Array.isArray(payload.all)) {
+      const mine = new Set(payload.all.map((n) => String(n).toUpperCase() + '.LS'));
+      try { extra = fs.readdirSync(dir).filter((n) => /\.ls$/i.test(n) && !mine.has(n.toUpperCase())).sort(); } catch (e) { /* just written to: readable */ }
+    }
+    const opened = payload.open === true ? await openInFileManager(dir) : false;
+    return json(res, 200, { ok: true, dir, written, skipped, extra, opened });
+  }
+
   if (u.pathname === '/api/robot/list') {
     const t = target(q);
     if (!t) return fail(res, 400, 'missing or invalid ?ip=');
@@ -1345,6 +1378,41 @@ function simbotLocation() {
   let found = false;
   try { found = /(^|[\\/])SimBot\.html$/i.test(p) && fs.statSync(p).isFile(); } catch (e) { /* not there */ }
   return { path: p, found, source: !named ? 'sibling' : env !== undefined ? 'env' : 'settings' };
+}
+
+/* ---- a library as a folder of .LS files ----
+ * The page keeps the program libraries in the browser (IndexedDB), where
+ * Explorer cannot reach them. /api/library/folder writes one library out as
+ * NAME.LS under LIBRARY_DIR\<library>\ so a file can be attached or copied.
+ * A copy, written again on every click: nothing reads it back. */
+const LIBRARY_DIR = path.join(DATA_DIR || STATE_DIR, 'libraries');
+const DEVICE_NAME = /^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\.|$)/i;   // Windows opens the device, whatever the extension
+
+/* One folder name from a library's label: nothing Windows refuses, no path
+ * parts, no comma (explorer.exe splits its argument on them). */
+function libraryFolderName(label) {
+  const s = String(label == null ? '' : label)
+    .replace(/[<>:"/\\|?*,\x00-\x1f]+/g, '-').replace(/\s+/g, ' ')
+    .replace(/^[. -]+/, '').slice(0, 80).replace(/[. -]+$/, '');
+  if (!s) return null;
+  return DEVICE_NAME.test(s) ? '_' + s : s;
+}
+
+/* A program name that is also a plain file name. */
+function libraryFileName(name) {
+  return /^[A-Za-z0-9_$-][A-Za-z0-9_$ .()-]{0,63}$/.test(name) && !/[. ]$/.test(name) && !DEVICE_NAME.test(name);
+}
+
+/* Resolves true once the file manager has been started on dir. */
+function openInFileManager(dir) {
+  const { spawn } = require('child_process');
+  const cmd = process.platform === 'win32' ? 'explorer.exe' : process.platform === 'darwin' ? 'open' : 'xdg-open';
+  return new Promise((resolve) => {
+    let child;
+    try { child = spawn(cmd, [dir], { detached: true, stdio: 'ignore' }); } catch (e) { return resolve(false); }
+    child.on('error', () => resolve(false));
+    child.on('spawn', () => { child.unref(); resolve(true); });
+  });
 }
 
 /* The home folder alone — where a robot with no folder of its own goes. */

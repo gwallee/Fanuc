@@ -416,6 +416,60 @@ async function staleTests() {
   }
 }
 
+/* ---- a library written out as a folder of .LS files ----
+ * Its own bridge with a scratch state folder, so <state>\libraries is the
+ * test's. `open` is never sent: no Explorer window from a test run. */
+async function libraryFolderTests() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fs-libfolder-state-'));
+  const port = 8667, base = 'http://127.0.0.1:' + port;
+  const child = spawn(process.execPath, [path.join(__dirname, '..', 'server.js'), String(port)], { stdio: 'ignore', env: Object.assign({}, process.env, { FANUCSTUDIO_STATE: dir }) });
+  await new Promise((r) => setTimeout(r, 900));
+  const send = async (body, headers) => {
+    const r = await fetch(base + '/api/library/folder', { method: 'POST', headers: Object.assign({ 'Content-Type': 'application/json' }, headers || {}), body: JSON.stringify(body) });
+    return { status: r.status, body: await r.json() };
+  };
+  const root = path.join(dir, 'libraries');
+  const tree = () => fs.existsSync(root) ? fs.readdirSync(root, { recursive: true }).map(String).sort() : [];
+  try {
+    console.log('\n-- library folder: a library as .LS files --');
+    const A = '/PROG  A_MAIN\r\n/MN\r\n   1:  CALL _SUB ;\r\n/END\r\n', B = '/PROG  _SUB\n/MN\n/END\n';
+    let r = await send({ library: 'R1 (10.5.5.20)', files: [{ name: 'A_MAIN', content: A }, { name: '_SUB', content: B }, { name: '-BCKED8-', content: 'x' }], all: ['A_MAIN', '_SUB', '-BCKED8-'] });
+    const lib = path.join(root, 'R1 (10.5.5.20)');
+    check(r.status === 200 && r.body.dir === lib && r.body.written === 3 && r.body.extra.length === 0 && r.body.opened === false, 'three programs are written to <state>\\libraries\\<library>, and nothing is opened unless asked');
+    check(fs.readFileSync(path.join(lib, 'A_MAIN.LS'), 'utf8') === A && fs.readFileSync(path.join(lib, '_SUB.LS'), 'utf8') === B, 'each file is the listing, byte for byte (line ends kept)');
+
+    r = await send({ library: 'R1 (10.5.5.20)', files: [{ name: 'A_MAIN', content: A + '! edited\n' }], all: ['A_MAIN'] });
+    check(r.status === 200 && r.body.written === 1 && r.body.extra.join() === '-BCKED8-.LS,_SUB.LS', 'written again: the copy is replaced, and files no longer in the library are named');
+    check(fs.existsSync(path.join(lib, '_SUB.LS')) && /edited/.test(fs.readFileSync(path.join(lib, 'A_MAIN.LS'), 'utf8')), 'named, not deleted');
+
+    r = await send({ library: 'R1 (10.5.5.20)', files: [{ name: 'A_TWO', content: B }] });
+    check(r.status === 200 && r.body.extra.length === 0, 'a batch that is not the last (no `all`) reports no leftovers');
+
+    const before = tree();
+    r = await send({ library: 'x', files: [{ name: '..\\..\\evil', content: 'x' }, { name: '../evil', content: 'x' }, { name: 'a/b', content: 'x' }, { name: 'CON', content: 'x' }, { name: 'nul.txt', content: 'x' }, { name: '.hidden', content: 'x' }, { name: 'OK_1', content: 7 }, { name: 'GOOD', content: 'x' }] });
+    check(r.status === 200 && r.body.written === 1 && r.body.skipped.length === 7, 'a name that is not a plain file name (a path, a device, a dot file) or a body that is not text is skipped and reported');
+    check(tree().filter((f) => before.indexOf(f) === -1).join() === ['x', path.join('x', 'GOOD.LS')].join() && !fs.existsSync(path.join(dir, 'evil.LS')) && !fs.existsSync(path.join(root, 'evil.LS')), 'and nothing lands outside that library\'s folder');
+
+    r = await send({ library: '..\\..\\out/of:it, really?', files: [{ name: 'P', content: 'x' }] });
+    check(r.status === 200 && path.dirname(r.body.dir) === root && !/[,:?]/.test(path.basename(r.body.dir)), 'a library name with path parts is one folder under libraries (' + path.basename(r.body.dir || '') + ')');
+    for (const bad of ['', '..', ' . ', '///', null]) {
+      r = await send({ library: bad, files: [{ name: 'P', content: 'x' }] });
+      check(r.status === 400, 'library name ' + JSON.stringify(bad) + ' is refused');
+    }
+    r = await send({ library: 'nul', files: [] });
+    check(r.status === 200 && path.basename(r.body.dir) === '_nul', 'a device name gets an underscore');
+
+    r = await send({ library: 'lan', files: [{ name: 'P', content: 'x' }] }, { 'Sec-Fetch-Site': 'cross-site' });
+    check(r.status === 403 && !fs.existsSync(path.join(root, 'lan')), 'another site\'s page is refused, and nothing is written');
+    r = await send({ library: 'lan', files: [{ name: 'P', content: 'x' }] }, { Origin: 'http://evil.example' });
+    check(r.status === 403, 'so is another origin');
+    const plain = await fetch(base + '/api/library/folder', { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify({ library: 'lan', files: [] }) });
+    check(plain.status === 403 && !fs.existsSync(path.join(root, 'lan')), 'and a body that is not JSON-typed (a cross-site form)');
+  } finally {
+    child.kill();
+  }
+}
+
 /* ---- SimBot's page: one file, from where the bridge's owner says, nothing bundled ----
  * A bridge per case so the environment and settings.json can differ. */
 async function simbotTests() {
@@ -917,6 +971,7 @@ async function simbotTests() {
     }
     await kclTests();
     await simbotTests();
+    await libraryFolderTests();
     await staleTests();
   } catch (e) {
     failures++;

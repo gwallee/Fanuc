@@ -1,4 +1,5 @@
 backups/
+libraries/
 node_modules/
 dist/
 robots.json

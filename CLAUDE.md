@@ -138,3 +138,8 @@ TP; keep UI text terse, prefer code over prose, colors over bold.
 - git: commits as Brian (`-c user.email=brian.jalufka@dacrobotics.com
   -c user.name="Brian Jalufka"`), imperative subject + body explaining why,
   "build N" line at the end.
+
+## Tracking
+
+`BACKLOG.md` in this folder is the ordered list of what is next, what waits on Brian, what was parked and what shipped (dated).
+Read it at the start of a session and update it when something ships. The cross-app view is `..\TRACKER.md`.

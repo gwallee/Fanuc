@@ -1700,6 +1700,7 @@
     release.me = b.me || null;
     release.info = b.release || null;
     paintRelease();
+    paintLibFolder();
     if (release.info && !release.watch) {
       /* the share is re-read by the bridge at most once a minute */
       release.watch = setInterval(function () {
@@ -3687,12 +3688,81 @@
     sel.value = state.library;
   }
 
+  /* ---- the library as a folder ----
+   * The libraries are kept in the browser (IndexedDB): there is no folder of
+   * them to browse to. "Open folder" has the bridge write the one showing as
+   * NAME.LS files and open that folder in Explorer, so a file can be attached
+   * or copied. Saved copies only (a draft still in the editor is not in it),
+   * every program, hidden ones included. Only the page on the bridge's own PC
+   * has the button: release.me is what the bridge tells that page alone. */
+  var libFolder = { busy: false, dirs: {} };   // dirs: library id -> where it was last written
+
+  function libFolderName(id) {
+    if (id === LOCAL_LIB) return 'Local files';
+    if (isBackupLib(id)) return backupLibName(id);
+    var r = state.knownRobots.filter(function (x) { return x.ip === id; })[0];
+    return r && r.name ? r.name + ' (' + id + ')' : id;
+  }
+
+  function paintLibFolder() {
+    var btn = document.getElementById('btn-lib-folder');
+    if (!btn) return;
+    btn.hidden = !(state.server && release.me);
+    btn.disabled = libFolder.busy || !Object.keys(state.programs).length;
+    btn.textContent = libFolder.busy ? 'Writing…' : 'Open folder';
+    btn.title = 'Libraries are kept in the browser, not in a folder. This writes the ' + libLabel(state.library) +
+      ' library as .LS files' + (libFolder.dirs[state.library] ? ' to ' + libFolder.dirs[state.library] : '') +
+      ' and opens that folder in Explorer — to attach or copy a file. Saved copies only.';
+  }
+
+  function openLibraryFolder() {
+    var names = Object.keys(state.programs).sort();
+    if (libFolder.busy || !names.length) return;
+    /* batches the bridge's body limit (5 MB) takes with room for JSON escaping */
+    var batches = [[]], size = 0;
+    names.forEach(function (n) {
+      var src = state.programs[n].source;
+      if (size && size + src.length > 1500000) { batches.push([]); size = 0; }
+      batches[batches.length - 1].push({ name: n, content: src });
+      size += src.length;
+    });
+    var lib = state.library, label = libFolderName(lib), drafts = unsavedEdits(), written = 0, skipped = [];
+    libFolder.busy = true;
+    paintLibFolder();
+    var step = Promise.resolve(null);
+    batches.forEach(function (files, i) {
+      step = step.then(function () {
+        var last = i === batches.length - 1;
+        return postJSON('/api/library/folder', { library: label, files: files, all: last ? names : undefined, open: last });
+      }).then(function (r) {
+        written += r.written || 0;
+        skipped = skipped.concat(r.skipped || []);
+        return r;
+      });
+    });
+    step.then(function (r) {
+      libFolder.dirs[lib] = r.dir;
+      var extra = r.extra || [];
+      toast(written + ' program' + (written === 1 ? '' : 's') + ' written to ' + r.dir +
+        (r.opened ? '' : ' — Explorer would not start; open that folder by hand') + '.' +
+        (skipped.length ? ' Not written (not a file name): ' + skipped.slice(0, 5).join(', ') + (skipped.length > 5 ? '…' : '') + '.' : '') +
+        (extra.length ? ' Also in that folder, no longer in the library: ' + extra.slice(0, 5).join(', ') + (extra.length > 5 ? ' and ' + (extra.length - 5) + ' more' : '') + '.' : '') +
+        (drafts ? ' Unsaved edits are not in the files.' : ''), 9000);
+    }).catch(function (e) {
+      toast('Library folder: ' + (e && e.message ? e.message : 'failed') + (written ? ' (' + written + ' written before that)' : ''), 9000);
+    }).then(function () {
+      libFolder.busy = false;
+      paintLibFolder();
+    });
+  }
+
   /* The shop convention: own programs are prefixed A_ or _, everything else
    * is the controller's furniture (-BCKED*-, RSR0001, SV_ADJST…). */
   function isOwnProgram(n) { return /^(?:A_|_)/i.test(n); }
 
   function renderSidebar() {
     paintLibraryPicker();
+    paintLibFolder();
     var list = document.getElementById('prog-list');
     list.innerHTML = '';
     var all = Object.keys(state.programs).sort();
@@ -3710,7 +3780,7 @@
       terms.length ? names.length + ' of ' + shown.length :
       shown.length + ' program' + (shown.length === 1 ? '' : 's');
     if (!all.length) {
-      list.appendChild(h('div', { class: 'empty', text: 'No programs yet. Import .LS files, open a backup folder, or start one with New program below.' }));
+      list.appendChild(h('div', { class: 'empty', text: 'No programs yet. Import .LS files, open a backup folder, or start one with New below.' }));
       return;
     }
     if (!shown.length) {
@@ -12078,6 +12148,7 @@
       persist();
       render();
     });
+    document.getElementById('btn-lib-folder').addEventListener('click', openLibraryFolder);
     document.getElementById('lib-ws').addEventListener('change', function () {
       var v = this.value;
       if (!v || v === state.library) return;
