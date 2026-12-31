@@ -40,6 +40,10 @@ order, items come off the top) · Waiting on Brian · Parked · Done (dated). Cr
 
 Reconstructed from git and sessions; from here on add an entry per published build.
 
+- 2026-12-31 — Build 193 (not published yet): backup ticks are only what was ticked by hand (they followed whichever robots answered,
+  and a second open window could put old ticks back), with a tick-all box in the header; Flow: jumps up are amber again (they had
+  become the same blue as down), arrowheads along every jump, both ends on hover, the graph fills the window when Call order is folded, and the
+  resize grip works.
 - 2026-12-29 — Build 192 (not published yet): sidebar **Open folder** writes the showing library as `.LS` files to
   `Documents\FanucStudio\libraries\<library>\` (`libraries\` beside the bridge for a ZIP/git copy) and opens it in Explorer
   (`POST /api/library/folder`, this PC's page only; leftovers are named, never deleted).

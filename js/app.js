@@ -135,6 +135,7 @@
   };
 
   var PREFS_KEY = 'fanuc-tp-studio.prefs.v1';
+  var PICKS_KEY = 'fanuc-tp-studio.backupPick.v1';
 
   /* ---- code text size ----
    * Only the code surfaces scale: the viewer, the side-by-side/unified diffs
@@ -228,15 +229,9 @@
       if (CODE_SIZES.indexOf(p.codeSize) !== -1) state.codeSize = p.codeSize;
       if (typeof p.ignoreIoState === 'boolean') state.ignoreIoState = p.ignoreIoState;
       if (p.lastRobot && p.lastRobot.ip) state.lastRobot = p.lastRobot; // {ip, ftpUser}
-      /* Which robots the backup sweep covers is a decision about this shop's
-       * cells, not about this page load: without it a refresh re-ticked
-       * every robot that answers, and the sweep quietly grew back to all of
-       * them. Only real booleans come back in — a corrupt entry would read
-       * as "ticked" and put a cell back in the sweep unasked. */
-      if (p.backupPick && typeof p.backupPick === 'object') {
-        Object.keys(p.backupPick).forEach(function (ip) {
-          if (typeof p.backupPick[ip] === 'boolean') state.backupPick[ip] = p.backupPick[ip];
-        });
+      // the ticks lived in here up to build 192: carry them over once
+      if (localStorage.getItem(PICKS_KEY) === null && p.backupPick) {
+        localStorage.setItem(PICKS_KEY, JSON.stringify(p.backupPick));
       }
       if (p.theme === 'light' || p.theme === 'dark' || p.theme === 'auto') state.theme = p.theme;
       if (typeof p.splitPct === 'number' && p.splitPct >= 20 && p.splitPct <= 80) state.splitPct = p.splitPct;
@@ -266,11 +261,39 @@
       if (typeof p.refZone === 'boolean') state.refZone = p.refZone;
       if ([5000, 15000, 60000, 0].indexOf(p.liveEvery) !== -1) state.liveEvery = p.liveEvery;
     } catch (e) { /* defaults */ }
+    state.backupPick = readPicks();
     try {
       // the password never touches disk — it lives for this tab only
       state.sessionFtpPass = sessionStorage.getItem('fanuc-tp-studio.ftpPass') || '';
     } catch (e) { /* no session storage — re-enter it after a refresh */ }
   }
+
+  /* Which robots the backup sweep covers. A key of its own, because savePrefs
+   * writes every setting this window holds: a second window opened earlier
+   * would put its old ticks back the next time it saved anything at all.
+   * Only real booleans come in — a corrupt entry must not read as "ticked". */
+  function readPicks() {
+    var out = {};
+    try {
+      var p = JSON.parse(localStorage.getItem(PICKS_KEY) || '{}') || {};
+      Object.keys(p).forEach(function (ip) { if (typeof p[ip] === 'boolean') out[ip] = p[ip]; });
+    } catch (e) { /* none */ }
+    return out;
+  }
+
+  /* change(picks) edits the stored copy, not this window's idea of it. */
+  function editPicks(change) {
+    var picks = readPicks();
+    change(picks);
+    state.backupPick = picks;
+    try { localStorage.setItem(PICKS_KEY, JSON.stringify(picks)); } catch (e) { /* session-only */ }
+  }
+
+  window.addEventListener('storage', function (e) {
+    if (e.key !== PICKS_KEY) return;
+    state.backupPick = readPicks();
+    if (state.tab === 'robot') render();
+  });
 
   function savePrefs() {
     try {
@@ -282,7 +305,7 @@
         flowShow: state.flowShow, flowStructure: state.flowStructure, flowExpand: state.flowExpand,
         flowMini: state.flowMini, flowHideNav: state.flowHideNav, hideNav: state.hideNav,
         xrefFolded: state.xrefFolded, xrefHideUnused: state.xrefHideUnused, refShowUnused: state.refShowUnused, refZone: state.refZone, liveEvery: state.liveEvery,
-        lastRobot: state.lastRobot || null, backupPick: state.backupPick,
+        lastRobot: state.lastRobot || null,
         theme: state.theme, splitPct: state.splitPct,
         showAllProgs: state.showAllProgs, showData: state.showData, pathOpen: state.pathOpen, dataSeg: state.dataSeg,
         dataTab: state.dataTab, dataUsedOnly: state.dataUsedOnly,
@@ -1969,9 +1992,10 @@
         });
         libs.put(ip, moved);
       }
-      if (state.backupPick[from] !== undefined) { state.backupPick[ip] = state.backupPick[from]; delete state.backupPick[from]; }
+      editPicks(function (picks) {
+        if (picks[from] !== undefined) { picks[ip] = picks[from]; delete picks[from]; }
+      });
       delete state.robotProbe[from];
-      savePrefs();
       toast((hit && hit.name || from) + ' is now ' + ip + (state.robot.ip === from ? ' — reconnect to use it' : ''));
       probeKnownRobots();
     }).catch(function (e) { toast('Could not change the address: ' + e.message); });
@@ -2006,9 +2030,8 @@
       state.knownRobots = b.robots || [];
       delete state.robotProbe[ip];
       /* A forgotten robot takes its tick with it: re-adding one later is a
-       * fresh decision, and it defaults to in like any other. */
-      delete state.backupPick[ip];
-      savePrefs();
+       * fresh decision, and it starts unticked like any other. */
+      editPicks(function (picks) { delete picks[ip]; });
       render();
     }).catch(function (e) { toast('Could not forget ' + ip + ': ' + e.message); });
   }
@@ -2235,16 +2258,11 @@
 
   function backupAllRunning() { return !!(state.backupAll && state.backupAll.running); }
 
-  /* Which robots the next sweep covers. Everything the bridge knows about is
-   * in by default except what a probe has just told us is not answering —
-   * a cell that is powered down is the normal reason a robot is missing, and
-   * pre-ticking it would only mean waiting for it to be skipped. */
+  /* Which robots the next sweep covers: the ones ticked by hand, nothing
+   * else. Robots used to start ticked whenever they answered, so the ticks
+   * followed whichever cells happened to be powered up. */
   function backupPicked() {
-    return state.knownRobots.filter(function (r) {
-      var st = state.robotProbe[r.ip];
-      var def = st !== 'down';
-      return (r.ip in state.backupPick) ? state.backupPick[r.ip] : def;
-    });
+    return state.knownRobots.filter(function (r) { return state.backupPick[r.ip] === true; });
   }
 
   /* No ips = the ticked robots (the full sweep). A list of one is how a
@@ -6488,11 +6506,16 @@
      * read line by line, and isolating a block should not mean scrolling
      * past the whole call tree to reach it. */
     var secCfg = secHead('Control flow inside ' + p.parsed.name, 'flow-cfg');
-    pane.appendChild(secCfg.el);
-    if (secCfg.open) renderCfg(pane, p);
-
     var secCall = secHead('Call order — the sequence programs run in', 'flow-callorder');
+    pane.appendChild(secCfg.el);
+    /* With the call order folded away the graph takes the rest of the window.
+     * Everything is in the pane before the graph is built: it fits itself to
+     * the room it is given. */
+    var box = h('div', { class: 'flow-box' });
+    pane.appendChild(box);
     pane.appendChild(secCall.el);
+    pane.classList.toggle('flow-fill', secCfg.open && !secCall.open);
+    if (secCfg.open) renderCfg(box, p, !secCall.open);
     if (secCall.open) renderCallOrder(pane);
   }
 
@@ -6685,7 +6708,9 @@
       (state.flowStructure && kinds.indexOf('flow') !== -1);
   }
 
-  function renderCfg(pane, p) {
+  var cfgStageH = '';      // height the graph was dragged to, this session
+
+  function renderCfg(pane, p, fill) {
     var flow = FL.buildFlow(p.parsed);
     var fresh = cfgProg !== p.parsed.name;
     if (fresh) { state.flowFocus = null; state.flowLine = null; cfgProg = p.parsed.name; }
@@ -6716,7 +6741,11 @@
     cfgBuildBar(bar);
     pane.appendChild(bar);
     pane.appendChild(hint);
-    pane.appendChild(h('div', { class: 'flow-stage' }, [vp, mini]));
+    var stage = h('div', { class: 'flow-stage' }, [vp, mini]);
+    if (!fill) stage.style.height = cfgStageH;
+    cfg.stage = stage;
+    cfg.fill = fill;
+    pane.appendChild(stage);
 
     cfgBuildCards();
     cfgIndexLines();
@@ -6834,6 +6863,11 @@
     miniLbl.appendChild(miniBox);
     miniLbl.appendChild(document.createTextNode(' Overview'));
     g3.appendChild(miniLbl);
+
+    bar.appendChild(h('span', { class: 'grp flow-key', title: 'Arrow colours: up is a loop, down is a skip. Dashed is conditional.' }, [
+      h('span', { class: 'up', text: '▲ jumps up' }),
+      h('span', { class: 'down', text: '▼ jumps down' })
+    ]));
 
     var g4 = grp();
     g4.appendChild(h('button', {
@@ -7471,7 +7505,7 @@
   /* Shape and colour only. Width, fade and arrowhead are decided in one pass
    * afterwards, because hovering an arrow changes them for every arrow at once
    * and redrawing the geometry on mousemove would be waste. */
-  function cfgRegister(path, e, markerId) {
+  function cfgRegister(path, e, markerId, ticks) {
     var inv = 1 / Math.max(0.35, cfgView.k);
     path.setAttribute('fill', 'none');
     path.setAttribute('stroke-linejoin', 'round');
@@ -7479,7 +7513,14 @@
       path.setAttribute('stroke-dasharray', (5 * inv).toFixed(1) + ' ' + (4 * inv).toFixed(1));
     }
     var idx = cfg.drawn.length;
-    cfg.drawn.push({ e: e, path: path, marker: 'url(#' + markerId + ')' });
+    var dir = null;
+    if (ticks) {
+      dir = document.createElementNS(NS_SVG, 'path');
+      dir.setAttribute('d', ticks);
+      dir.setAttribute('fill', path.getAttribute('stroke'));
+      cfg.gVis.appendChild(dir);
+    }
+    cfg.drawn.push({ e: e, path: path, dir: dir, marker: 'url(#' + markerId + ')' });
     cfg.gVis.appendChild(path);
 
     /* A hairline is not something you can reliably point at, so every arrow
@@ -7515,6 +7556,7 @@
       // needs a nudge, not to go fat
       d.path.setAttribute('stroke-width', ((strong ? 1.7 : 1.3) * inv).toFixed(2));
       d.path.setAttribute('opacity', lit ? '1' : '0.1');
+      if (d.dir) d.dir.setAttribute('opacity', lit ? '1' : '0.1');
       if (lit) d.path.setAttribute('marker-end', d.marker);
       else d.path.removeAttribute('marker-end');
     });
@@ -7551,7 +7593,7 @@
     var defs = document.createElementNS(NS_SVG, 'defs');
     defs.appendChild(cfgMarker('fc-arr-fall', 'var(--gutter)', inv));
     defs.appendChild(cfgMarker('fc-arr-fwd', 'var(--motion)', inv));
-    defs.appendChild(cfgMarker('fc-arr-back', 'var(--accent)', inv));
+    defs.appendChild(cfgMarker('fc-arr-back', 'var(--lbl)', inv));
     cfg.svg.appendChild(defs);
 
     cfg.gVis = document.createElementNS(NS_SVG, 'g');
@@ -7573,12 +7615,32 @@
     cfgEmphasise();
   }
 
+  /* Arrowheads spaced along a jump, so the part of a long one that is on
+   * screen says which way it runs without following it to an end. Evenly
+   * spaced at about CFG_DIR_GAP screen pixels; a run too short to need one
+   * has its real head in view. at(s) gives the point and travel direction a
+   * fraction s of the way down the run. One path per jump, however many. */
+  var CFG_DIR_GAP = 90;
+  function cfgDirTicks(len, at) {
+    var inv = 1 / Math.max(0.35, cfgView.k), r = 4.5 * inv, d = '';
+    if (len < 40 * inv) return d;
+    var n = Math.max(1, Math.round(len / (CFG_DIR_GAP * inv)));
+    for (var i = 0; i < n; i++) {
+      var p = at((i + 0.5) / n), m = Math.sqrt(p.dx * p.dx + p.dy * p.dy) || 1;
+      var ux = p.dx / m * r, uy = p.dy / m * r;
+      d += 'M' + (p.x + ux).toFixed(1) + ' ' + (p.y + uy).toFixed(1) +
+        'L' + (p.x - ux - uy).toFixed(1) + ' ' + (p.y - uy + ux).toFixed(1) +
+        'L' + (p.x - ux + uy).toFixed(1) + ' ' + (p.y - uy - ux).toFixed(1) + 'Z';
+    }
+    return d;
+  }
+
   /* column layout: a spine in the gutter for fall-through, beziers for jumps */
   function cfgColumnEdge(e) {
     var a = cfg.geom[e.from], b = cfg.geom[e.to];
     var GUT = a.x;
     var path = document.createElementNS(NS_SVG, 'path');
-    var mk;
+    var mk, ticks;
     if (e.kind === 'fall') {
       var x = GUT - 8;
       path.setAttribute('d', 'M ' + x + ' ' + (a.y + a.h + 1) + ' L ' + x + ' ' + (b.y - 1));
@@ -7591,10 +7653,17 @@
       var xr = GUT - 22 - (e.lane || 0) * cfgPitch();
       path.setAttribute('d', 'M ' + GUT + ' ' + y1 +
         ' C ' + xr + ' ' + y1 + ', ' + xr + ' ' + y2 + ', ' + GUT + ' ' + y2);
-      path.setAttribute('stroke', back ? 'var(--accent)' : 'var(--motion)');
+      path.setAttribute('stroke', back ? 'var(--lbl)' : 'var(--motion)');
       mk = back ? 'fc-arr-back' : 'fc-arr-fwd';
+      ticks = cfgDirTicks(Math.abs(y2 - y1), function (s) {
+        var t = 0.5 - Math.sin(Math.asin(1 - 2 * s) / 3);   // even steps in y along the bezier
+        return {
+          x: GUT + (xr - GUT) * 3 * t * (1 - t), y: y1 + (y2 - y1) * s,
+          dx: (xr - GUT) * 3 * (1 - 2 * t), dy: (y2 - y1) * 6 * t * (1 - t)
+        };
+      });
     }
-    cfgRegister(path, e, mk);
+    cfgRegister(path, e, mk, ticks);
   }
 
   /* chart layout: right-angle routing. Fall-through drops out of the bottom
@@ -7629,8 +7698,10 @@
     var ya = a.y + Math.max(10, a.h - 14);      // leaves at the jump line
     var yb = b.y + Math.min(10, b.h / 2);       // arrives at the top of the target
     path.setAttribute('d', cfgElbow([[x0, ya], [xc, ya], [xc, yb], [x1, yb]], 8));
-    path.setAttribute('stroke', back ? 'var(--accent)' : 'var(--motion)');
-    cfgRegister(path, e, back ? 'fc-arr-back' : 'fc-arr-fwd');
+    path.setAttribute('stroke', back ? 'var(--lbl)' : 'var(--motion)');
+    cfgRegister(path, e, back ? 'fc-arr-back' : 'fc-arr-fwd', cfgDirTicks(Math.abs(yb - ya), function (s) {
+      return { x: xc, y: ya + (yb - ya) * s, dx: 0, dy: yb - ya };
+    }));
   }
 
   /* Orthogonal polyline with rounded corners: right angles read as a wiring
@@ -7920,7 +7991,11 @@
 
     // the viewport is user-resizable, and the overview is scaled to its height
     if (window.ResizeObserver) {
-      new ResizeObserver(function () { if (cfg && cfg.vp === vp) cfgDrawMini(); }).observe(vp);
+      new ResizeObserver(function () {
+        if (!cfg || cfg.vp !== vp) return;
+        if (!cfg.fill && cfg.stage.style.height) cfgStageH = cfg.stage.style.height;
+        cfgDrawMini();
+      }).observe(vp);
     }
   }
 
@@ -7982,7 +8057,7 @@
     }
     if (focus === null && !sel) {
       cfg.hint.appendChild(document.createTextNode(
-        'Wheel zooms, dragging the background pans (or middle-drag anywhere), shift+wheel scrolls. Amber arrows go up — a loop; blue go down — a skip; dashed is conditional. Hover an arrow to trace it, click a block to isolate its jumps, click a line to pin it, ↗ or double-click a line to open the code.'));
+        'Wheel zooms, dragging the background pans (or middle-drag anywhere), shift+wheel scrolls. Dashed arrows are conditional. Hover an arrow to trace it, click a block to isolate its jumps, click a line to pin it, ↗ or double-click a line to open the code.'));
       return;
     }
     if (focus !== null) {
@@ -8011,10 +8086,13 @@
    * Screen-sized, so zoom never touches it. */
   function cfgHoverTip(ev) {
     var c = cfgUpTo(ev.target, 'flow-card', cfg.canvas);
-    if (!c || cfgTier === 'full') { cfgHideTip(); return; }
-    var b = cfg.flow.blocks[parseInt(c.getAttribute('data-block'), 10)];
+    var edge = !c && cfg.hoverEdge !== null && cfg.drawn[cfg.hoverEdge] ? cfg.drawn[cfg.hoverEdge].e : null;
+    if (edge && edge.kind === 'fall') edge = null;
+    if (!edge && (!c || cfgTier === 'full')) { cfgHideTip(); return; }
     if (!cfgTip) { cfgTip = h('div', { class: 'flow-tip' }); document.body.appendChild(cfgTip); }
     cfgTip.innerHTML = '';
+    if (edge) { cfgEdgeTip(edge); cfgPlaceTip(ev); return; }
+    var b = cfg.flow.blocks[parseInt(c.getAttribute('data-block'), 10)];
     var cap = cfgCaption(b);
     cfgTip.appendChild(h('div', { class: 't', text: b.title + (cap ? '  ' + cap : '') }));
     cfgTip.appendChild(h('div', { class: 'r', text: 'lines ' + b.startNum + '–' + b.endNum + ' · ' + cfgSummary(b) }));
@@ -8028,6 +8106,21 @@
         return l.num + '  ' + (l.motion ? l.motion + ' ' : '') + l.text;
       }).join('\n')
     }));
+    cfgPlaceTip(ev);
+  }
+
+  /* Both ends of the jump under the cursor, so a long one need not be
+   * followed to find out where it goes. */
+  function cfgEdgeTip(e) {
+    var src = null;
+    cfg.flow.blocks[e.from].lines.forEach(function (l) { if (l.num === e.fromLine) src = l; });
+    var up = e.to <= e.from;
+    cfgTip.appendChild(h('div', { class: 't', text: (up ? '▲ ' : '▼ ') + 'line ' + e.fromLine + ' → ' +
+      cfg.flow.blocks[e.to].title + ', line ' + cfg.labelLine[e.to] }));
+    if (src) cfgTip.appendChild(h('pre', { text: src.num + '  ' + (src.motion ? src.motion + ' ' : '') + src.text }));
+  }
+
+  function cfgPlaceTip(ev) {
     cfgTip.style.display = 'block';
     cfgTip.style.left = Math.max(4, Math.min(window.innerWidth - cfgTip.offsetWidth - 8, ev.clientX + 14)) + 'px';
     cfgTip.style.top = Math.max(4, Math.min(window.innerHeight - cfgTip.offsetHeight - 8, ev.clientY + 14)) + 'px';
@@ -10334,10 +10427,18 @@
      * robot, aligned columns are what keeps six rows scannable. Narrow
      * screens scroll the table sideways inside its own wrapper rather than
      * the page. */
+    var allCb = h('input', { type: 'checkbox', title: 'Tick or untick every robot for the full-backup sweep', 'aria-label': 'Every robot' });
+    allCb.checked = picked.length === state.knownRobots.length;
+    allCb.indeterminate = picked.length > 0 && !allCb.checked;
+    allCb.disabled = running;
+    allCb.addEventListener('change', function () {
+      editPicks(function (picks) { state.knownRobots.forEach(function (r) { picks[r.ip] = allCb.checked; }); });
+      render();
+    });
     var table = h('table', { class: 'sr-table' });
     table.appendChild(h('thead', {}, [h('tr', {}, [
       h('th', {}),
-      h('th', { text: '✓', title: 'Ticked robots are included in the full-backup sweep' }),
+      h('th', {}, [allCb]),
       h('th', {}),
       h('th', { text: 'Robot' }),
       h('th', { text: 'Address' }),
@@ -10356,8 +10457,7 @@
       cb.checked = !!pickedIps[r.ip];
       cb.disabled = running;
       cb.addEventListener('change', function () {
-        state.backupPick[r.ip] = cb.checked;
-        savePrefs();   // the sweep's robots have to survive a refresh
+        editPicks(function (picks) { picks[r.ip] = cb.checked; });
         render();
       });
       function seedCreds() {

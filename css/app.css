@@ -845,13 +845,25 @@ tr:last-child td { border-bottom: none; }
 .flow-hint .btn { margin-left: 4px; }
 .flow-show-note { color: var(--lbl); }
 
+.flow-key { font-size: 12px; white-space: nowrap; }
+.flow-key .up { color: var(--lbl); }
+.flow-key .down { color: var(--motion); margin-left: 4px; }
+
+/* The stage carries the resize grip, not the viewport: the viewport pans on
+ * a press, and its corner sits beside the overview strip, mid-picture. */
 .flow-stage {
   display: flex; margin-top: 2px;
+  height: 70vh; min-height: 300px; resize: vertical;
   border: 1px solid var(--line); border-radius: 6px; overflow: hidden;
 }
+/* call order folded: the graph takes the rest of the window */
+.pane.flow-fill { display: flex; flex-direction: column; padding-bottom: 8px; }
+.pane.flow-fill > * { flex: none; }
+.pane.flow-fill > .flow-box { flex: 1 0 auto; display: flex; flex-direction: column; }
+.pane.flow-fill .flow-stage { flex: 1 0 300px; height: auto; resize: none; }
+.pane.flow-fill > .flow-box + h3 { margin: 8px 0 0; }
 .flow-vp {
   position: relative; flex: 1; min-width: 0;
-  height: 70vh; min-height: 300px; resize: vertical;
   overflow: hidden; background: var(--bg); cursor: grab;
   touch-action: none; overscroll-behavior: contain;
 }
@@ -1646,10 +1658,10 @@ h3.sec-toggle:hover { color: var(--accent); }
   /* A 168px overview strip beside a 375px screen leaves the graph 180px, so
    * the strip goes and the canvas takes the width. The Overview checkbox has
    * nothing to act on here — the graph itself is the only thing worth the
-   * space. Resizing the viewport by its corner is a mouse gesture, so that
+   * space. Resizing the graph by its corner is a mouse gesture, so that
    * goes too. */
   .flow-mini { display: none; }
-  .flow-vp { height: 62vh; min-height: 260px; resize: none; }
+  .flow-stage { height: 62vh; min-height: 260px; resize: none; }
 
   .header { gap: 10px; padding: 6px 10px; }
   .header .spacer { display: none; }
