@@ -11,7 +11,7 @@ order, items come off the top) · Waiting on Brian · Parked · Done (dated). Cr
    go-ahead for each write.
 2. **Verify the editor's in-use check on real controllers** (`WISHLIST.md` 2026-11-05) before relying on it for shared editing.
 3. **"Only in the library" cleanup right after Import** (session 2026-11-23): offered, not built.
-4. **Rebuild `dist/FanucStudio-portable-win-x64.zip`** if the ZIP is still handed out: it is build 179 (2026-12-11), the share is 191.
+4. **Rebuild `dist/FanucStudio-portable-win-x64.zip`** if the ZIP is still handed out: it is build 179 (2026-12-11), the share is 193.
 5. **Merge the two bridges' `robots.json`** (installed bridge on 8642 vs repo bridge): offered 2026-12-11, status unknown.
 6. **PR/SR value editing** (`WISHLIST.md`; SNPX or similar). Needs a design first: it is a write path.
 7. **Multi-user edit reservations** (`WISHLIST.md`): coordinate edits across users of the shared install.
@@ -40,11 +40,11 @@ order, items come off the top) · Waiting on Brian · Parked · Done (dated). Cr
 
 Reconstructed from git and sessions; from here on add an entry per published build.
 
-- 2026-12-31 — Build 193 (not published yet): backup ticks are only what was ticked by hand (they followed whichever robots answered,
+- 2026-12-31 — Build 193 (published 2026-12-31): backup ticks are only what was ticked by hand (they followed whichever robots answered,
   and a second open window could put old ticks back), with a tick-all box in the header; Flow: jumps up are amber again (they had
   become the same blue as down), arrowheads along every jump, both ends on hover, the graph fills the window when Call order is folded, and the
   resize grip works.
-- 2026-12-29 — Build 192 (not published yet): sidebar **Open folder** writes the showing library as `.LS` files to
+- 2026-12-29 — Build 192 (published with 193): sidebar **Open folder** writes the showing library as `.LS` files to
   `Documents\FanucStudio\libraries\<library>\` (`libraries\` beside the bridge for a ZIP/git copy) and opens it in Explorer
   (`POST /api/library/folder`, this PC's page only; leftovers are named, never deleted).
 - 2026-12-17 — Build 191: program cross-reference, libraries in IndexedDB, values follow the active library, sidebar program comment, group I/O.
